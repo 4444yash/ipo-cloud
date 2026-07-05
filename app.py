@@ -88,7 +88,7 @@ def today_predictions(key: str = None):
     if not os.path.exists(DB_PATH):
         return {"error": "Database not initialized yet"}
     
-    is_vip = check_vip_key(key)
+    is_vip = True  # check_vip_key(key)  # Temporarily disabled to allow free public demo
     conn = sqlite3.connect(DB_PATH)
     try:
         # Get the latest predictions
