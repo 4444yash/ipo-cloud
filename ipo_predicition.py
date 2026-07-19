@@ -174,6 +174,26 @@ if "close_date" in df.columns:
 else:
     df["status"] = "active"
 
+# Checks whether a given close_date string ("DD-Mon") falls on today's IST calendar date.
+# Used to gate ntfy alerts so they fire exactly on the closing day (not before, not after).
+def is_closing_today(close_date_str):
+    if not close_date_str or not isinstance(close_date_str, str):
+        return False
+    close_date_str = close_date_str.strip()
+    if not close_date_str:
+        return False
+    try:
+        parsed_date = datetime.strptime(close_date_str, "%d-%b")
+        close_year = now_ist.year
+        if now_ist.month in [1, 2] and parsed_date.month in [11, 12]:
+            close_year = now_ist.year - 1
+        elif now_ist.month in [11, 12] and parsed_date.month in [1, 2]:
+            close_year = now_ist.year + 1
+        return (parsed_date.month == now_ist.month and parsed_date.day == now_ist.day
+                and close_year == now_ist.year)
+    except Exception:
+        return False
+
 if df.empty:
     print("⚠️ No ACTIVE IPOs detected (all are likely listed or closed). Clearing dashboard.")
     try:
@@ -247,21 +267,29 @@ with open(ALERTS_FILE, "r") as f:
     sent_alerts = f.read().splitlines()
 
 new_alerts_sent = 0
+closing_today_df = df[df["close_date"].apply(is_closing_today)] if "close_date" in df.columns else df.iloc[0:0]
+skipped_not_closing = 0
+
 for _, row in df[df["decision_label"] == "INVEST"].iterrows():
     ipo_name = row["ipo_name"]
-    if ipo_name not in sent_alerts:
-        msg = f"🟢 INVEST ALERT: {ipo_name}\nGMP: {row['gmp_pct']:.1f}%\nProb: {row['predicted_probability']:.0%}\nPrice: ₹{row['ipo_price']}"
-        try:
-            requests.post(f"https://ntfy.sh/{NTFY_TOPIC}", data=msg.encode('utf-8'))
-            with open(ALERTS_FILE, "a") as f:
-                f.write(ipo_name + "\n")
-            new_alerts_sent += 1
-            print(f"   -> Sent alert for {ipo_name}")
-        except Exception as e:
-            print(f"❌ Failed to send alert: {e}")
+    if ipo_name in sent_alerts:
+        continue
+    # Only alert exactly on the IPO's closing day (not before, not after).
+    if ipo_name not in closing_today_df["ipo_name"].values:
+        skipped_not_closing += 1
+        continue
+    msg = f"🟢 INVEST ALERT: {ipo_name}\nGMP: {row['gmp_pct']:.1f}%\nProb: {row['predicted_probability']:.0%}\nPrice: ₹{row['ipo_price']}\n(Closes today!)"
+    try:
+        requests.post(f"https://ntfy.sh/{NTFY_TOPIC}", data=msg.encode('utf-8'), timeout=10)
+        with open(ALERTS_FILE, "a") as f:
+            f.write(ipo_name + "\n")
+        new_alerts_sent += 1
+        print(f"   -> Sent alert for {ipo_name} (closing today)")
+    except Exception as e:
+        print(f"❌ Failed to send alert: {e}")
 
 if new_alerts_sent == 0:
-    print("   -> No new alerts to send today.")
+    print(f"   -> No new alerts to send today. ({skipped_not_closing} INVEST-eligible IPO(s) not closing today)")
 
 # ======================
 # SEND TO API (New Logic)

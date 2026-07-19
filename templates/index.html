@@ -6,6 +6,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>IPO Predictor Dashboard</title>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <!-- GMP history chart (detail modal) -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/date-fns@4.4.0/cdn.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.1.0/dist/chartjs-plugin-annotation.min.js"></script>
   <style>
     *,
     *::before,
@@ -1313,6 +1318,7 @@
   <script>
     const circumference = 2 * Math.PI * 22; // r=22
     let allIpos = [];
+    let gmpHistoryChart = null;
     let currentTab = 'all';
     let searchQuery = '';
     let sortCriteria = 'date-desc';
@@ -1646,6 +1652,138 @@
       document.getElementById('modal-smart-tip').innerHTML = tipHtml;
       
       document.getElementById('detail-modal').classList.add('active');
+
+      loadGmpHistoryChart(ipo);
+    }
+
+    // Parses "DD-Mon" (no year) date strings used across the app into a real Date,
+    // anchored to the current year with a rollover fix for Dec/Jan boundaries.
+    function parseShortDate(str) {
+      if (!str || typeof str !== 'string') return null;
+      const clean = str.trim().split('\n')[0].trim();
+      if (!clean) return null;
+      const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+      const match = clean.match(/^(\d{1,2})-([A-Za-z]{3})$/);
+      if (!match) return null;
+      const day = parseInt(match[1], 10);
+      const monthIdx = months.findIndex(m => m.toLowerCase() === match[2].toLowerCase());
+      if (monthIdx === -1) return null;
+
+      const now = new Date();
+      let year = now.getFullYear();
+      const curMonth = now.getMonth();
+      if ((curMonth === 0 || curMonth === 1) && (monthIdx === 10 || monthIdx === 11)) {
+        year -= 1;
+      } else if ((curMonth === 10 || curMonth === 11) && (monthIdx === 0 || monthIdx === 1)) {
+        year += 1;
+      }
+      return new Date(year, monthIdx, day);
+    }
+
+    async function loadGmpHistoryChart(ipo) {
+      const canvas = document.getElementById('gmp-history-chart');
+      const emptyEl = document.getElementById('gmp-history-empty');
+      emptyEl.style.display = 'none';
+      canvas.style.display = 'block';
+
+      if (gmpHistoryChart) {
+        gmpHistoryChart.destroy();
+        gmpHistoryChart = null;
+      }
+
+      let history = [];
+      try {
+        const res = await fetch('/gmp_history?ipo_name=' + encodeURIComponent(ipo.ipo_name));
+        const data = await res.json();
+        if (Array.isArray(data)) history = data;
+      } catch (e) {
+        console.error('Failed to load GMP history:', e);
+      }
+
+      if (!history.length) {
+        canvas.style.display = 'none';
+        emptyEl.style.display = 'flex';
+        return;
+      }
+
+      const points = history
+        .filter(h => h.scraped_at)
+        .map(h => ({ x: new Date(h.scraped_at), y: h.gmp_pct }));
+
+      // Build vertical marker lines for the important IPO milestones, only when present.
+      const annotations = {};
+      const markers = [
+        { key: 'open', label: 'Open', date: parseShortDate(ipo.open_date), color: '#387ed1' },
+        { key: 'close', label: 'Close', date: parseShortDate(ipo.close_date), color: '#df3b3b' },
+        { key: 'listing', label: 'Listing', date: parseShortDate(ipo.listing_date), color: '#00b074' },
+      ];
+      markers.forEach(m => {
+        if (!m.date) return;
+        annotations[m.key] = {
+          type: 'line',
+          xMin: m.date.getTime(),
+          xMax: m.date.getTime(),
+          borderColor: m.color,
+          borderWidth: 2,
+          borderDash: [6, 4],
+          label: {
+            display: true,
+            content: m.label,
+            position: 'start',
+            backgroundColor: m.color,
+            color: '#fff',
+            font: { size: 10, weight: 'bold' },
+            padding: 4,
+          },
+        };
+      });
+
+      const isLight = document.body.classList.contains('theme-light');
+      const gridColor = isLight ? 'rgba(0,0,0,0.06)' : 'rgba(255,255,255,0.06)';
+      const textColor = isLight ? '#727a8a' : '#8a94a6';
+
+      gmpHistoryChart = new Chart(canvas, {
+        type: 'line',
+        data: {
+          datasets: [{
+            label: 'GMP %',
+            data: points,
+            borderColor: '#387ed1',
+            backgroundColor: 'rgba(56, 126, 209, 0.12)',
+            fill: true,
+            tension: 0.25,
+            pointRadius: 3,
+            pointHoverRadius: 5,
+          }],
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'nearest', intersect: false },
+          scales: {
+            x: {
+              type: 'time',
+              time: { unit: 'day', tooltipFormat: 'dd MMM, HH:mm' },
+              grid: { color: gridColor },
+              ticks: { color: textColor },
+            },
+            y: {
+              grid: { color: gridColor },
+              ticks: { color: textColor, callback: (v) => v + '%' },
+              title: { display: true, text: 'GMP %', color: textColor },
+            },
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => `GMP: ${ctx.parsed.y.toFixed(1)}%`,
+              },
+            },
+            annotation: { annotations },
+          },
+        },
+      });
     }
 
     function closeModal(event, force = false) {
@@ -1911,6 +2049,17 @@
           <div class="modal-section-title">AI Signal Analysis</div>
           <div class="modal-analysis-text" id="modal-analysis-text">
             AI analysis goes here...
+          </div>
+        </div>
+
+        <!-- GMP History Chart -->
+        <div>
+          <div class="modal-section-title">GMP Movement Over Time</div>
+          <div style="background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 16px; position: relative; height: 260px;">
+            <canvas id="gmp-history-chart"></canvas>
+            <div id="gmp-history-empty" style="display:none; position:absolute; inset:0; align-items:center; justify-content:center; color: var(--muted); font-size: 13px;">
+              No GMP history recorded yet for this IPO.
+            </div>
           </div>
         </div>
 

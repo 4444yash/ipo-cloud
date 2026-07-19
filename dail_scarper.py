@@ -5,6 +5,7 @@ import shutil
 from datetime import datetime
 import sys
 import time
+import requests
 
 # Fix for Windows Unicode printing
 if hasattr(sys.stdout, 'reconfigure'):
@@ -23,6 +24,12 @@ from selenium.webdriver.support import expected_conditions as EC
 
 DB_PATH = "data/ipo_ml_withsme.db"
 URL = "https://www.investorgain.com/report/ipo-gmp-live/331/"
+
+# 👇 Dynamic API URL resolution (same pattern as ipo_predicition.py) used to push
+# freshly scraped GMP history snapshots to the web service for the detail-modal chart.
+GMP_HISTORY_API_URL = os.getenv("API_URL", "http://localhost:8000/upload_predictions").replace(
+    "upload_predictions", "upload_gmp_history"
+)
 
 def get_driver():
     print("[*] Initializing Chrome Driver (Robust Mode)...")
@@ -262,6 +269,23 @@ def upsert_ipos(ipo_rows):
         ipo_type TEXT
     )
     """)
+
+    # 👇 Append-only time series of GMP/subscription readings per IPO, so we can chart
+    # how GMP moved over the life of the IPO (used by the frontend detail-modal chart).
+    cur.execute("""
+    CREATE TABLE IF NOT EXISTS ipo_gmp_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ipo_name TEXT NOT NULL,
+        gmp REAL,
+        gmp_pct REAL,
+        subscription_x REAL,
+        ipo_price REAL,
+        scraped_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+    cur.execute("""
+    CREATE INDEX IF NOT EXISTS idx_gmp_history_ipo_name ON ipo_gmp_history(ipo_name)
+    """)
     
     # 👇 Dynamic Column Migration (So existing DB upgrades instantly!)
     cols = [row[1] for row in cur.execute("PRAGMA table_info(ipo_raw_data)").fetchall()]
@@ -298,9 +322,44 @@ def upsert_ipos(ipo_rows):
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             """, (ipo["ipo_name"], ipo["gmp"], ipo["subscription_x"], ipo["ipo_price"], ipo["ipo_size_cr"], ipo["lot_size"], ipo["ipo_date"] if "ipo_date" in ipo else ipo["listing_date"], ipo["listing_price"], ipo["is_listed"], ipo["has_anchor"], ipo["open_date"], ipo["close_date"], ipo["ipo_type"]))
 
+        # 👇 Record a GMP history snapshot for the chart, only while the IPO is still live
+        # (skip once listed, since GMP becomes meaningless after listing).
+        if not ipo.get("is_listed") and ipo.get("ipo_price", 0) > 0:
+            gmp_pct = (ipo["gmp"] / ipo["ipo_price"]) * 100
+            cur.execute("""
+            INSERT INTO ipo_gmp_history (ipo_name, gmp, gmp_pct, subscription_x, ipo_price, scraped_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            """, (ipo["ipo_name"], ipo["gmp"], gmp_pct, ipo["subscription_x"], ipo["ipo_price"]))
+
     conn.commit()
     conn.close()
     print(f"[OK] Database Updated.")
+
+def push_gmp_history_snapshot(ipo_rows):
+    """Send this run's GMP snapshot (for still-live IPOs) to the web service so the
+    detail-modal chart reflects the latest reading without waiting for a full re-sync."""
+    payload = [
+        {
+            "ipo_name": ipo["ipo_name"],
+            "gmp": ipo["gmp"],
+            "gmp_pct": (ipo["gmp"] / ipo["ipo_price"]) * 100 if ipo.get("ipo_price", 0) > 0 else 0.0,
+            "subscription_x": ipo["subscription_x"],
+            "ipo_price": ipo["ipo_price"],
+            "scraped_at": datetime.now().isoformat(),
+        }
+        for ipo in ipo_rows
+        if not ipo.get("is_listed") and ipo.get("ipo_price", 0) > 0
+    ]
+    if not payload:
+        return
+    try:
+        resp = requests.post(GMP_HISTORY_API_URL, json=payload, timeout=15)
+        if resp.status_code == 200:
+            print(f"[OK] Pushed {len(payload)} GMP history snapshot(s) to API.")
+        else:
+            print(f"[WARN] GMP history push failed: API returned {resp.status_code}")
+    except Exception as e:
+        print(f"[WARN] GMP history push failed: {e}")
 
 def update_listed_status_from_tracker(driver):
     tracker_url = "https://www.investorgain.com/report/ipo-gmp-performance-tracker/377/"
@@ -428,6 +487,7 @@ if __name__ == "__main__":
         # 1. Scrape live IPOs
         ipos = scrape_daily_ipos()
         upsert_ipos(ipos)
+        push_gmp_history_snapshot(ipos)
         
         # 2. Scrape performance tracker to update listing prices of past IPOs
         print("\n[*] Starting Performance Tracker Scraper...")

@@ -63,6 +63,21 @@ def init_db():
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
         )
     """)
+    # 👇 NEW: Append-only GMP history so the detail-modal chart can show how GMP
+    # moved over the life of each IPO.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS ipo_gmp_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            ipo_name TEXT NOT NULL,
+            gmp REAL,
+            gmp_pct REAL,
+            subscription_x REAL,
+            ipo_price REAL,
+            scraped_at TEXT
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_gmp_history_ipo_name ON ipo_gmp_history(ipo_name)")
+    conn.commit()
     conn.close()
 
 init_db()
@@ -156,6 +171,26 @@ def market_meter_data():
     finally:
         conn.close()
 
+# 👇 NEW: GMP time series for a single IPO, used to render the detail-modal chart.
+@app.get("/gmp_history")
+def gmp_history(ipo_name: str):
+    if not os.path.exists(DB_PATH):
+        return {"error": "Database not initialized yet"}
+
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        df = pd.read_sql(
+            "SELECT gmp, gmp_pct, subscription_x, ipo_price, scraped_at "
+            "FROM ipo_gmp_history WHERE ipo_name = ? ORDER BY scraped_at ASC",
+            conn, params=(ipo_name,)
+        )
+        df = df.fillna("")
+        return df.to_dict(orient="records")
+    except Exception as e:
+        return {"error": str(e)}
+    finally:
+        conn.close()
+
 # 🚀 NEW ENDPOINT: The Scraper sends data here!
 @app.post("/upload_predictions")
 async def upload_predictions(request: Request):
@@ -217,6 +252,26 @@ async def upload_market_meter(request: Request):
         
         return {"status": "success", "rows_updated": len(df)}
     
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+@app.post("/upload_gmp_history")
+async def upload_gmp_history(request: Request):
+    try:
+        data = await request.json()
+        df = pd.DataFrame(data)
+
+        if df.empty:
+            return {"message": "No data received"}
+
+        # Append-only: unlike the other upload_* routes, history rows accumulate over
+        # time rather than replacing the table, so the chart keeps its past points.
+        conn = sqlite3.connect(DB_PATH)
+        df.to_sql("ipo_gmp_history", conn, if_exists="append", index=False)
+        conn.close()
+
+        return {"status": "success", "rows_added": len(df)}
+
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
