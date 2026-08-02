@@ -385,12 +385,15 @@ def update_listed_status_from_tracker(driver):
             if not raw_name:
                 continue
             
-            # Clean name — strip common suffixes to match our DB
+            # Clean name — strip exchange & market category suffixes to match DB
             clean_name = raw_name
-            for suffix in [" SME", " IPO", " InvIT"]:
-                if clean_name.endswith(suffix):
-                    clean_name = clean_name[:-len(suffix)].strip()
-                    break
+            changed = True
+            while changed:
+                changed = False
+                for suffix in [" BSE SME", " NSE SME", " BSE", " NSE", " SME", " IPO", " InvIT"]:
+                    if clean_name.endswith(suffix):
+                        clean_name = clean_name[:-len(suffix)].strip()
+                        changed = True
             
             # Parse Listing Price
             lp_text = cells[8].text.strip()
@@ -398,19 +401,26 @@ def update_listed_status_from_tracker(driver):
             if lp_match:
                 listing_price = float(lp_match.group(1))
                 
-                # Update database if the IPO is tracked in raw data
-                cur.execute("SELECT is_listed, listing_price FROM ipo_raw_data WHERE ipo_name = ?", (clean_name,))
+                # Try exact match first, then case-insensitive LIKE fallback
+                cur.execute("SELECT ipo_name, is_listed, listing_price FROM ipo_raw_data WHERE ipo_name = ?", (clean_name,))
                 db_row = cur.fetchone()
+                if not db_row:
+                    cur.execute(
+                        "SELECT ipo_name, is_listed, listing_price FROM ipo_raw_data WHERE LOWER(ipo_name) = LOWER(?) OR LOWER(ipo_name) LIKE LOWER(?)",
+                        (clean_name, f"%{clean_name}%")
+                    )
+                    db_row = cur.fetchone()
+                
                 if db_row:
-                    db_is_listed, db_lp = db_row
+                    matched_name, db_is_listed, db_lp = db_row
                     if not db_is_listed or not db_lp:
                         cur.execute("""
                         UPDATE ipo_raw_data
                         SET is_listed = 1, listing_price = ?, listing_date = ?
                         WHERE ipo_name = ?
-                        """, (listing_price, cells[2].text.strip().split("\n")[0].strip(), clean_name))
+                        """, (listing_price, cells[2].text.strip().split("\n")[0].strip(), matched_name))
                         updated_count += 1
-                        print(f"    -> Updated listed status for {clean_name}: Price = {listing_price}")
+                        print(f"    -> Updated listed status for {matched_name}: Price = {listing_price}")
         
         conn.commit()
         conn.close()
