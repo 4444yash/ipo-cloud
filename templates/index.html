@@ -1905,22 +1905,18 @@
         const cards = data.map(ipo => {
           const label = ipo.decision_label || 'SKIP';
           const cls = label === 'INVEST' ? 'invest' : 'skip';
-          const isPending = ipo.actual_outcome === 'PENDING' || (ipo.actual_gain_pct == null && !ipo.listing_price);
-          const gain = isPending ? '⏳ Pending' : (ipo.actual_gain_pct != null ? ipo.actual_gain_pct.toFixed(1) + '%' : '—');
-          const correct = isPending ? '⏳ AWAITING PRICE' : (ipo.was_correct === 1 ? '✅ CORRECT' : '❌ MISS');
-          const correctCls = isPending ? '' : (ipo.was_correct === 1 ? 'invest' : 'skip');
-          const gainColor = isPending ? 'var(--muted)' : (ipo.actual_gain_pct > 0 ? 'var(--invest)' : 'var(--skip)');
-          const pendingBadgeStyle = isPending ? 'background: rgba(245, 158, 11, 0.12); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.25);' : '';
+          const gain = ipo.actual_gain_pct != null ? ipo.actual_gain_pct.toFixed(1) + '%' : '—';
+          const correct = ipo.was_correct === 1 ? '✅ CORRECT' : '❌ MISS';
+          const correctCls = ipo.was_correct === 1 ? 'invest' : 'skip';
 
           return `
-          <div class="card" style="opacity: 0.85; border-left: 4px solid ${isPending ? '#f59e0b' : 'var(--' + correctCls + ')'
-};">
+          <div class="card" style="opacity: 0.85; border-left: 4px solid var(--${correctCls});">
             <div class="card-header">
               <div>
                 <div class="ipo-name" style="font-size: 14px;">${ipo.ipo_name}</div>
                 <div style="margin-top:8px">
                   <span class="badge ${cls}">Predicted: ${label}</span>
-                  <span class="badge ${correctCls}" style="margin-left: 6px; ${pendingBadgeStyle}">${correct}</span>
+                  <span class="badge ${correctCls}" style="margin-left: 6px;">${correct}</span>
                 </div>
               </div>
             </div>
@@ -1931,7 +1927,7 @@
               </div>
               <div class="metric">
                 <div class="m-label">Actual Listing Gain</div>
-                <div class="m-value" style="font-size: 14px; color: ${gainColor};">${gain}</div>
+                <div class="m-value" style="font-size: 14px; color: ${ipo.actual_gain_pct > 0 ? 'var(--invest)' : 'var(--skip)'};">${gain}</div>
               </div>
             </div>
           </div>`;
