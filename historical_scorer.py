@@ -63,8 +63,9 @@ from datetime import datetime
 
 def parse_ipo_date(d):
     try:
-        # Expected: "2-Apr" or "30-Mar"
-        clean_d = str(d).strip().split("\n")[0]
+        # Expected: "2-Apr" or "30-Mar" or "31-Jul 9:34"
+        clean_d = str(d).strip().split("\n")[0].strip()
+        clean_d = clean_d.split(" ")[0].strip()
         curr_year = datetime.now().year
         # Check if year is already provided
         if "-" in clean_d and len(clean_d.split("-")) == 3:

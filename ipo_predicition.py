@@ -97,6 +97,7 @@ def is_already_listed(row):
     listing_date_str = row.get("listing_date")
     if pd.notna(listing_date_str) and isinstance(listing_date_str, str):
         clean_date = listing_date_str.strip().split("\n")[0].strip()
+        clean_date = clean_date.split(" ")[0].strip()
         if clean_date:
             try:
                 parsed = datetime.strptime(clean_date, "%d-%b")
@@ -114,6 +115,7 @@ def is_already_listed(row):
     close_date_str = row.get("close_date")
     if pd.notna(close_date_str) and isinstance(close_date_str, str):
         clean_close = close_date_str.strip().split("\n")[0].strip()
+        clean_close = clean_close.split(" ")[0].strip()
         if clean_close:
             try:
                 parsed_close = datetime.strptime(clean_close, "%d-%b")

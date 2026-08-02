@@ -439,6 +439,7 @@ def auto_mark_listed_by_date():
         try:
             # Parse listing_date (format: "18-Jun" or "2-Jul")
             clean_date = str(listing_date_str).strip().split("\n")[0].strip()
+            clean_date = clean_date.split(" ")[0].strip()
             if not clean_date:
                 continue
             parsed = datetime.strptime(clean_date, "%d-%b")
@@ -463,6 +464,7 @@ def auto_mark_listed_by_date():
             try:
                 if close_date_str:
                     clean_close = str(close_date_str).strip().split("\n")[0].strip()
+                    clean_close = clean_close.split(" ")[0].strip()
                     parsed_close = datetime.strptime(clean_close, "%d-%b")
                     close_dt = parsed_close.replace(year=now.year)
                     if now.month in [1, 2] and parsed_close.month in [11, 12]:
