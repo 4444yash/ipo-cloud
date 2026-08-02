@@ -48,7 +48,7 @@ conn = sqlite3.connect(DB_PATH)
 query = """
 SELECT ipo_name, gmp, subscription_x, ipo_price, ipo_size_cr, has_anchor, listing_price, listing_date
 FROM ipo_raw_data
-WHERE is_listed = 1 AND listing_price > 0
+WHERE is_listed = 1
 ORDER BY scraped_at DESC
 LIMIT 200
 """
@@ -58,6 +58,14 @@ conn.close()
 if df.empty:
     print("⚠️ No listed IPO data found for scorecard.")
     exit()
+
+# Warn about listed IPOs with missing listing_price (these would have been
+# silently dropped before — now we keep them but mark gain as N/A).
+missing_lp = df[df["listing_price"].isna() | (df["listing_price"] <= 0)]
+if not missing_lp.empty:
+    print(f"⚠️ {len(missing_lp)} listed IPO(s) have no listing_price and will show as N/A in scorecard:")
+    for _, r in missing_lp.iterrows():
+        print(f"    -> {r['ipo_name']}")
 
 from datetime import datetime
 
@@ -112,28 +120,35 @@ df.loc[
 
 df["decision_label"] = df["final_decision"].map({1: "INVEST", 0: "SKIP"})
 
-# Actual Gain
-df["actual_gain_pct"] = ((df["listing_price"] - df["ipo_price"]) / df["ipo_price"]) * 100
-df["actual_outcome"] = df["actual_gain_pct"].apply(lambda x: "GAIN" if x > 0 else "LOSS")
+# Actual Gain — handle missing listing_price gracefully
+df["actual_gain_pct"] = np.where(
+    df["listing_price"].notna() & (df["listing_price"] > 0),
+    ((df["listing_price"] - df["ipo_price"]) / df["ipo_price"]) * 100,
+    np.nan
+)
+df["actual_outcome"] = df["actual_gain_pct"].apply(
+    lambda x: "PENDING" if pd.isna(x) else ("GAIN" if x > 0 else "LOSS")
+)
 
-# Scorecard Correctness
+# Scorecard Correctness (only for IPOs with known outcomes)
 df["was_correct"] = (
     (df["decision_label"] == "INVEST") & (df["actual_outcome"] == "GAIN")
 ).astype(int)
 
-# Precision: Of the IPOs we said INVEST, how many actually gained?
-invest_df = df[df["decision_label"] == "INVEST"]
+# Precision: Of the IPOs we said INVEST *and have a known outcome*, how many gained?
+invest_df = df[(df["decision_label"] == "INVEST") & (df["actual_outcome"] != "PENDING")]
 if len(invest_df) > 0:
     accuracy = (invest_df["actual_outcome"] == "GAIN").sum() / len(invest_df) * 100
 else:
     accuracy = 0.0
 
-print(f"📊 Evaluated {len(df)} past listed IPOs.")
+pending_count = (df["actual_outcome"] == "PENDING").sum()
+print(f"📊 Evaluated {len(df)} past listed IPOs ({pending_count} still awaiting listing price).")
 print(f"📈 Model said INVEST on {len(invest_df)} IPOs, {int((invest_df['actual_outcome'] == 'GAIN').sum())} actually gained.")
 print(f"✅ INVEST Accuracy (Precision): {accuracy:.2f}%")
 
-# Limit to top 15 recent for the dashboard send over
-df_recent = df.head(15).copy()
+# Limit to top 50 recent for the dashboard send over
+df_recent = df.head(50).copy()
 
 # Drop the non-serializable sort_date before sending
 if "sort_date" in df_recent.columns:
