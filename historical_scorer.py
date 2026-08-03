@@ -88,7 +88,8 @@ features = [
     "ipo_size_cr", "log_ipo_size", "ipo_price", "has_anchor"
 ]
 
-# Ensure no NaNs drop
+# Replace inf/-inf with NaN (e.g. gmp/0 = inf), then drop all bad rows
+df = df.replace([np.inf, -np.inf], np.nan)
 df = df.dropna(subset=features)
 
 X = df[features]
