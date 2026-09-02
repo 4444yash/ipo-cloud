@@ -104,8 +104,9 @@ df["predicted_probability"] = model.predict(X_scaled).flatten()
 
 # Rules
 df["final_decision"] = 0 
-df.loc[df["gmp_pct"] >= GMP_AUTO_INVEST, "final_decision"] = 1
+df.loc[(df["has_anchor"] == 1) & (df["gmp_pct"] >= GMP_AUTO_INVEST), "final_decision"] = 1
 df.loc[
+    (df["has_anchor"] == 1) &
     (df["gmp_pct"] >= GMP_MIN) & 
     (df["gmp_pct"] < GMP_AUTO_INVEST) & 
     (df["predicted_probability"] >= PROB_THRESHOLD), 
@@ -116,22 +117,22 @@ df["decision_label"] = df["final_decision"].map({1: "INVEST", 0: "SKIP"})
 
 # Actual Gain
 df["actual_gain_pct"] = ((df["listing_price"] - df["ipo_price"]) / df["ipo_price"]) * 100
-df["actual_outcome"] = df["actual_gain_pct"].apply(lambda x: "GAIN" if x > 0 else "LOSS")
+df["actual_outcome"] = df["actual_gain_pct"].apply(lambda x: "GAIN" if x > 0 else ("FLAT" if x == 0 else "LOSS"))
 
-# Scorecard Correctness
+# Scorecard Correctness (INVEST is successful if capital is preserved or gained: >= 0)
 df["was_correct"] = (
-    (df["decision_label"] == "INVEST") & (df["actual_outcome"] == "GAIN")
+    (df["decision_label"] == "INVEST") & (df["actual_gain_pct"] >= 0)
 ).astype(int)
 
-# Precision: Of the IPOs we said INVEST, how many actually gained?
+# Precision: Of the IPOs we said INVEST, how many actually gained or broke even (capital preserved)?
 invest_df = df[df["decision_label"] == "INVEST"]
 if len(invest_df) > 0:
-    accuracy = (invest_df["actual_outcome"] == "GAIN").sum() / len(invest_df) * 100
+    accuracy = (invest_df["actual_gain_pct"] >= 0).sum() / len(invest_df) * 100
 else:
     accuracy = 0.0
 
 print(f"📊 Evaluated {len(df)} past listed IPOs.")
-print(f"📈 Model said INVEST on {len(invest_df)} IPOs, {int((invest_df['actual_outcome'] == 'GAIN').sum())} actually gained.")
+print(f"📈 Model said INVEST on {len(invest_df)} IPOs, {int((invest_df['actual_gain_pct'] >= 0).sum())} preserved capital or gained.")
 print(f"✅ INVEST Accuracy (Precision): {accuracy:.2f}%")
 
 # Limit to top 15 recent for the dashboard send over

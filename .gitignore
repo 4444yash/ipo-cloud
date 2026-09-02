@@ -2,5 +2,9 @@ venv/
 .env
 __pycache__/
 *.pyc
-data/
+scratch/
+data/*
+!data/ipo_ml_withsme.db
+!data/ipo_ml.db
+!data/sent_alerts.txt
 
