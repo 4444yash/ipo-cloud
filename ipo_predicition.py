@@ -3,6 +3,7 @@ import numpy as np
 import pandas as pd
 import joblib
 import sys
+import re
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
@@ -84,6 +85,33 @@ listed_patterns = [
 pattern = "|".join(listed_patterns)
 df = df[~df["ipo_name"].str.contains(pattern, regex=True, na=False)]
 
+# Helper: extract clean "DD-Mon" date regardless of attached text or badges (e.g. "15-OctGMP: 88")
+def extract_date_str(d):
+    if not d or not isinstance(d, str):
+        return None
+    clean = d.strip().split("\n")[0].strip()
+    m = re.search(r"(\d{1,2}-[A-Za-z]{3})", clean)
+    if m:
+        return m.group(1)
+    return None
+
+# Helper: normalize IPO names by stripping dynamic exchange and status suffixes
+def normalize_ipo_name(name):
+    if not name or not isinstance(name, str):
+        return ""
+    clean = str(name).strip()
+    clean = re.sub(r"L@\d+(\.\d+)?", "", clean)
+    clean = re.sub(r"\([^)]*\)", "", clean)
+    clean = clean.split("\n")[0].strip()
+    changed = True
+    while changed:
+        changed = False
+        for s in [" CAllotted", " Allotted", " BSE SME", " NSE SME", " BSE", " NSE", " SME", " IPO", " InvIT"]:
+            if clean.endswith(s):
+                clean = clean[:-len(s)].strip()
+                changed = True
+    return clean.strip()
+
 # Define timezone for date-based checks
 from datetime import timezone, timedelta
 ist_tz = timezone(timedelta(hours=5, minutes=30))
@@ -95,40 +123,36 @@ def is_already_listed(row):
         return True
     
     listing_date_str = row.get("listing_date")
-    if pd.notna(listing_date_str) and isinstance(listing_date_str, str):
-        clean_date = listing_date_str.strip().split("\n")[0].strip()
-        clean_date = clean_date.split(" ")[0].strip()
-        if clean_date:
-            try:
-                parsed = datetime.strptime(clean_date, "%d-%b")
-                listing_dt = parsed.replace(year=now_ist.year)
-                if now_ist.month in [1, 2] and parsed.month in [11, 12]:
-                    listing_dt = listing_dt.replace(year=now_ist.year - 1)
-                elif now_ist.month in [11, 12] and parsed.month in [1, 2]:
-                    listing_dt = listing_dt.replace(year=now_ist.year + 1)
-                
-                if (now_ist.date() - listing_dt.date()).days >= 1:
-                    return True
-            except:
-                pass
+    clean_date = extract_date_str(listing_date_str)
+    if clean_date:
+        try:
+            parsed = datetime.strptime(clean_date, "%d-%b")
+            listing_dt = parsed.replace(year=now_ist.year)
+            if now_ist.month in [1, 2] and parsed.month in [11, 12]:
+                listing_dt = listing_dt.replace(year=now_ist.year - 1)
+            elif now_ist.month in [11, 12] and parsed.month in [1, 2]:
+                listing_dt = listing_dt.replace(year=now_ist.year + 1)
+            
+            if (now_ist.date() - listing_dt.date()).days >= 1:
+                return True
+        except:
+            pass
 
     close_date_str = row.get("close_date")
-    if pd.notna(close_date_str) and isinstance(close_date_str, str):
-        clean_close = close_date_str.strip().split("\n")[0].strip()
-        clean_close = clean_close.split(" ")[0].strip()
-        if clean_close:
-            try:
-                parsed_close = datetime.strptime(clean_close, "%d-%b")
-                close_dt = parsed_close.replace(year=now_ist.year)
-                if now_ist.month in [1, 2] and parsed_close.month in [11, 12]:
-                    close_dt = close_dt.replace(year=now_ist.year - 1)
-                elif now_ist.month in [11, 12] and parsed_close.month in [1, 2]:
-                    close_dt = close_dt.replace(year=now_ist.year + 1)
-                
-                if (now_ist.date() - close_dt.date()).days >= 8:
-                    return True
-            except:
-                pass
+    clean_close = extract_date_str(close_date_str)
+    if clean_close:
+        try:
+            parsed_close = datetime.strptime(clean_close, "%d-%b")
+            close_dt = parsed_close.replace(year=now_ist.year)
+            if now_ist.month in [1, 2] and parsed_close.month in [11, 12]:
+                close_dt = close_dt.replace(year=now_ist.year - 1)
+            elif now_ist.month in [11, 12] and parsed_close.month in [1, 2]:
+                close_dt = close_dt.replace(year=now_ist.year + 1)
+            
+            if (now_ist.date() - close_dt.date()).days >= 8:
+                return True
+        except:
+            pass
     return False
 
 # Filter out listed IPOs
@@ -139,15 +163,12 @@ if filtered_len > 0:
     print(f"ℹ️ Filtered out {filtered_len} already-listed IPOs based on date logic.")
 
 # Filter out IPOs whose close date has passed (after 5 PM IST on close_date)
-
 def get_ipo_status(close_date_str):
-    if not close_date_str or not isinstance(close_date_str, str):
-        return "active"
-    close_date_str = close_date_str.strip()
-    if not close_date_str:
+    clean_date = extract_date_str(close_date_str)
+    if not clean_date:
         return "active"
     try:
-        parsed_date = datetime.strptime(close_date_str, "%d-%b")
+        parsed_date = datetime.strptime(clean_date, "%d-%b")
         close_year = now_ist.year
         if now_ist.month in [1, 2] and parsed_date.month in [11, 12]:
             close_year = now_ist.year - 1
@@ -176,23 +197,41 @@ if "close_date" in df.columns:
 else:
     df["status"] = "active"
 
-# Checks whether a given close_date string ("DD-Mon") falls on today's IST calendar date.
-# Used to gate ntfy alerts so they fire exactly on the closing day (not before, not after).
+# Checks whether a given close_date string ("DD-Mon") falls on today's IST calendar date
+# AND retail bidding is currently active (before 16:30 IST on the closing day).
+# Used to gate ntfy alerts so they fire exactly on the closing day during active bidding.
 def is_closing_today(close_date_str):
-    if not close_date_str or not isinstance(close_date_str, str):
-        return False
-    close_date_str = close_date_str.strip()
-    if not close_date_str:
+    clean_date = extract_date_str(close_date_str)
+    if not clean_date:
         return False
     try:
-        parsed_date = datetime.strptime(close_date_str, "%d-%b")
+        parsed_date = datetime.strptime(clean_date, "%d-%b")
         close_year = now_ist.year
         if now_ist.month in [1, 2] and parsed_date.month in [11, 12]:
             close_year = now_ist.year - 1
         elif now_ist.month in [11, 12] and parsed_date.month in [1, 2]:
             close_year = now_ist.year + 1
-        return (parsed_date.month == now_ist.month and parsed_date.day == now_ist.day
-                and close_year == now_ist.year)
+        
+        is_same_day = (
+            parsed_date.month == now_ist.month and 
+            parsed_date.day == now_ist.day and 
+            close_year == now_ist.year
+        )
+        if not is_same_day:
+            return False
+
+        # Closing day alerts should ONLY be sent while retail bidding is open!
+        # Retail bidding closes at 17:00 IST. We cut off alerts at 16:30 IST.
+        cutoff_dt = datetime(
+            year=close_year,
+            month=parsed_date.month,
+            day=parsed_date.day,
+            hour=16,
+            minute=30,
+            second=0,
+            tzinfo=ist_tz
+        )
+        return now_ist <= cutoff_dt
     except Exception:
         return False
 
@@ -261,37 +300,146 @@ df["listing_date"] = df["listing_date"].astype(str)
 # PUSH NOTIFICATIONS (NTFY)
 # ======================
 print("\n🔔 Checking for new INVEST alerts...")
+
 ALERTS_FILE = "data/sent_alerts.txt"
 if not os.path.exists(ALERTS_FILE):
+    os.makedirs(os.path.dirname(ALERTS_FILE), exist_ok=True)
     open(ALERTS_FILE, "w").close()
 
-with open(ALERTS_FILE, "r") as f:
-    sent_alerts = f.read().splitlines()
+# 1. Ensure SQLite sent_alerts table exists locally
+local_sent_keys = set()
+try:
+    conn_alerts = sqlite3.connect(DB_PATH)
+    conn_alerts.execute("""
+        CREATE TABLE IF NOT EXISTS sent_alerts (
+            clean_name TEXT NOT NULL,
+            close_date TEXT NOT NULL,
+            ipo_name TEXT,
+            sent_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (clean_name, close_date)
+        )
+    """)
+    conn_alerts.commit()
+    local_rows = conn_alerts.execute("SELECT clean_name, close_date FROM sent_alerts").fetchall()
+    conn_alerts.close()
+    local_sent_keys = {(r[0], r[1]) for r in local_rows}
+except Exception as e:
+    pass
+
+# 2. Fetch sent alerts from Railway API to sync across ephemeral cloud containers
+api_sent_keys = set()
+try:
+    sent_api_url = API_URL.replace("upload_predictions", "sent_alerts")
+    resp = requests.get(sent_api_url, timeout=5)
+    if resp.status_code == 200 and isinstance(resp.json(), list):
+        for item in resp.json():
+            if item.get("clean_name") and item.get("close_date"):
+                api_sent_keys.add((item["clean_name"], item["close_date"]))
+except Exception:
+    pass
+
+# 3. Read flat file fallback
+txt_sent_names = set()
+try:
+    with open(ALERTS_FILE, "r") as f:
+        for line in f.read().splitlines():
+            c = normalize_ipo_name(line)
+            if c:
+                txt_sent_names.add(c)
+except Exception:
+    pass
+
+already_sent_keys = local_sent_keys.union(api_sent_keys)
+already_sent_names = {k[0] for k in already_sent_keys}.union(txt_sent_names)
 
 new_alerts_sent = 0
-closing_today_df = df[df["close_date"].apply(is_closing_today)] if "close_date" in df.columns else df.iloc[0:0]
 skipped_not_closing = 0
+skipped_already_sent = 0
 
 for _, row in df[df["decision_label"] == "INVEST"].iterrows():
-    ipo_name = row["ipo_name"]
-    if ipo_name in sent_alerts:
+    raw_name = row["ipo_name"]
+    clean_name = normalize_ipo_name(raw_name)
+    raw_close = row.get("close_date", "")
+    clean_close = extract_date_str(raw_close) or ""
+
+    # Do not alert on closed IPOs
+    if row.get("status") == "closed":
         continue
-    # Only alert exactly on the IPO's closing day (not before, not after).
-    if ipo_name not in closing_today_df["ipo_name"].values:
+
+    # Deduplication check: key of (clean_name, close_date)
+    alert_key = (clean_name, clean_close)
+    if alert_key in already_sent_keys:
+        skipped_already_sent += 1
+        continue
+    if clean_close and (clean_name, clean_close) in already_sent_keys:
+        skipped_already_sent += 1
+        continue
+
+    # Only alert strictly on the closing day before 4:30 PM IST
+    if not is_closing_today(raw_close):
         skipped_not_closing += 1
         continue
-    msg = f"🟢 INVEST ALERT: {ipo_name}\nGMP: {row['gmp_pct']:.1f}%\nProb: {row['predicted_probability']:.0%}\nPrice: ₹{row['ipo_price']}\n(Closes today!)"
+
+    msg = (
+        f"🟢 INVEST ALERT: {clean_name}\n"
+        f"GMP: {row['gmp_pct']:.1f}%\n"
+        f"Prob: {row['predicted_probability']:.0%}\n"
+        f"Price: ₹{row['ipo_price']}\n"
+        f"(Closes today! Bidding ends 4:30 PM)"
+    )
+    headers = {
+        "Title": f"🟢 INVEST ALERT: {clean_name} (Closes Today)",
+        "Tags": "moneybag,chart_with_upwards_trend",
+        "Priority": "high"
+    }
     try:
-        requests.post(f"https://ntfy.sh/{NTFY_TOPIC}", data=msg.encode('utf-8'), timeout=10)
-        with open(ALERTS_FILE, "a") as f:
-            f.write(ipo_name + "\n")
+        requests.post(
+            f"https://ntfy.sh/{NTFY_TOPIC}",
+            data=msg.encode('utf-8'),
+            headers=headers,
+            timeout=10
+        )
+
+        # 1. Record in local SQLite
+        try:
+            c_conn = sqlite3.connect(DB_PATH)
+            c_conn.execute(
+                "INSERT OR REPLACE INTO sent_alerts (clean_name, close_date, ipo_name, sent_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                (clean_name, clean_close, raw_name)
+            )
+            c_conn.commit()
+            c_conn.close()
+        except Exception as dbe:
+            print(f"⚠️ Could not record alert in local SQLite: {dbe}")
+
+        # 2. Sync to Railway API so all runners/containers know it was sent
+        try:
+            record_url = API_URL.replace("upload_predictions", "record_sent_alert")
+            requests.post(
+                record_url,
+                json={"clean_name": clean_name, "close_date": clean_close, "ipo_name": raw_name},
+                timeout=5
+            )
+        except Exception:
+            pass
+
+        # 3. Append to text file (fallback)
+        try:
+            with open(ALERTS_FILE, "a") as f:
+                f.write(f"{clean_name}\n")
+        except Exception:
+            pass
+
+        already_sent_keys.add(alert_key)
+        already_sent_names.add(clean_name)
         new_alerts_sent += 1
-        print(f"   -> Sent alert for {ipo_name} (closing today)")
+        print(f"   -> Sent alert for {clean_name} (closing today: {clean_close})")
+
     except Exception as e:
         print(f"❌ Failed to send alert: {e}")
 
 if new_alerts_sent == 0:
-    print(f"   -> No new alerts to send today. ({skipped_not_closing} INVEST-eligible IPO(s) not closing today)")
+    print(f"   -> No new alerts to send right now. ({skipped_not_closing} INVEST IPO(s) not closing today, {skipped_already_sent} already alerted)")
 
 # ======================
 # SEND TO API (New Logic)

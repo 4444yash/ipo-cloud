@@ -55,12 +55,21 @@ def init_db():
             updated_at TEXT
         )
     """)
-    # 👇 NEW: Manual VIP keys table
     conn.execute("""
         CREATE TABLE IF NOT EXISTS vip_keys (
             key TEXT PRIMARY KEY,
             notes TEXT,
             created_at TEXT DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    # 👇 Persistent log of push alerts sent so container restarts do not cause duplicate notifications
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS sent_alerts (
+            clean_name TEXT NOT NULL,
+            close_date TEXT NOT NULL,
+            ipo_name TEXT,
+            sent_at TEXT DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (clean_name, close_date)
         )
     """)
     # 👇 NEW: Append-only GMP history so the detail-modal chart can show how GMP
@@ -272,6 +281,45 @@ async def upload_gmp_history(request: Request):
 
         return {"status": "success", "rows_added": len(df)}
 
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
+# 👇 Sent alerts API endpoints to synchronize and persist push notification history
+@app.get("/sent_alerts")
+def get_sent_alerts():
+    if not os.path.exists(DB_PATH):
+        return []
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT clean_name, close_date, ipo_name, sent_at FROM sent_alerts")
+        rows = [
+            {"clean_name": r[0], "close_date": r[1], "ipo_name": r[2], "sent_at": r[3]}
+            for r in cur.fetchall()
+        ]
+        return rows
+    except Exception as e:
+        return []
+    finally:
+        conn.close()
+
+@app.post("/record_sent_alert")
+async def record_sent_alert(request: Request):
+    try:
+        data = await request.json()
+        clean_name = data.get("clean_name")
+        close_date = data.get("close_date")
+        ipo_name = data.get("ipo_name", clean_name)
+        if not clean_name or not close_date:
+            return {"status": "error", "message": "Missing clean_name or close_date"}
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute(
+            "INSERT OR REPLACE INTO sent_alerts (clean_name, close_date, ipo_name, sent_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+            (clean_name, close_date, ipo_name)
+        )
+        conn.commit()
+        conn.close()
+        return {"status": "success"}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 

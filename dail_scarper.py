@@ -80,6 +80,13 @@ def clean_number(text):
             return 0.0
     return 0.0
 
+def extract_date_str(text):
+    if not text:
+        return ""
+    text_clean = str(text).split("\n")[0].strip()
+    m = re.search(r"(\d{1,2}-[A-Za-z]{3})", text_clean)
+    return m.group(1) if m else text_clean
+
 def scrape_daily_ipos():
     driver = None
     ipo_rows = []
@@ -163,12 +170,13 @@ def scrape_daily_ipos():
             # Try columns 10, then 7, then 8
             for idx in [10, 7, 8]:
                 if len(cells) > idx and cells[idx].text.strip():
-                    listing_date = cells[idx].text.split("\n")[0].strip()
+                    raw_ld = cells[idx].text.split("\n")[0].strip()
+                    listing_date = extract_date_str(raw_ld)
                     if listing_date: break
             
-            # 👇 Parse Open & Close Dates
-            open_date = cells[7].text.split("\n")[0].strip() if len(cells) > 7 else ""
-            close_date = cells[8].text.split("\n")[0].strip() if len(cells) > 8 else ""
+            # 👇 Parse Open & Close Dates (clean of attached badges like 'GMP: 88')
+            open_date = extract_date_str(cells[7].text) if len(cells) > 7 else ""
+            close_date = extract_date_str(cells[8].text) if len(cells) > 8 else ""
 
             # 👇 Determine IPO Type (SME vs Mainboard)
             is_sme = "SME" in clean_name.upper()
