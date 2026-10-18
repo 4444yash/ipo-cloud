@@ -201,6 +201,10 @@ else:
 # AND retail bidding is currently active (before 16:30 IST on the closing day).
 # Used to gate ntfy alerts so they fire exactly on the closing day during active bidding.
 def is_closing_today(close_date_str):
+    # Stock exchanges (NSE / BSE) are strictly closed on weekends (Saturday=5, Sunday=6)
+    if now_ist.weekday() >= 5:
+        return False
+
     clean_date = extract_date_str(close_date_str)
     if not clean_date:
         return False
@@ -366,17 +370,19 @@ for _, row in df[df["decision_label"] == "INVEST"].iterrows():
     if row.get("status") == "closed":
         continue
 
-    # Deduplication check: key of (clean_name, close_date)
+    # Deduplication check: key of (clean_name, close_date) or clean_name
     alert_key = (clean_name, clean_close)
-    if alert_key in already_sent_keys:
-        skipped_already_sent += 1
-        continue
-    if clean_close and (clean_name, clean_close) in already_sent_keys:
+    already_sent = (alert_key in already_sent_keys) or (clean_name in already_sent_names)
+    closing_today = is_closing_today(raw_close)
+
+    print(f"   🔍 [{clean_name}] Close: '{raw_close}' -> Parsed: '{clean_close}' | Closes Today? {closing_today} | Already Alerted? {already_sent}")
+
+    if already_sent:
         skipped_already_sent += 1
         continue
 
     # Only alert strictly on the closing day before 4:30 PM IST
-    if not is_closing_today(raw_close):
+    if not closing_today:
         skipped_not_closing += 1
         continue
 
@@ -390,7 +396,8 @@ for _, row in df[df["decision_label"] == "INVEST"].iterrows():
     headers = {
         "Title": f"🟢 INVEST ALERT: {clean_name} (Closes Today)",
         "Tags": "moneybag,chart_with_upwards_trend",
-        "Priority": "high"
+        "Priority": "high",
+        "Content-Type": "text/plain; charset=utf-8"
     }
     try:
         requests.post(
