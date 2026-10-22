@@ -26,7 +26,7 @@ SCALER_PATH = "scaler.pkl"
 # 👇 REPLACE THIS WITH YOUR ACTUAL RAILWAY APP URL OR USE ENVIRONMENT VARIABLES
 API_URL = os.getenv("API_URL", "http://localhost:8000/upload_predictions")
 
-NTFY_TOPIC = os.getenv("NTFY_TOPIC", "ipo_alerts_my_portfolio")  # Change this to whatever word you want!
+NTFY_TOPIC = os.getenv("NTFY_TOPIC", "ipo_alerts_v2")  # Change this to whatever word you want!
 
 PROB_THRESHOLD = 0.70
 GMP_MIN = 5.0

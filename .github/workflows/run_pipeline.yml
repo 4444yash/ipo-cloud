@@ -37,7 +37,7 @@ jobs:
           # 👇 Set the production API URL here or configure it in GitHub Secrets!
           # We highly recommend adding a GitHub Secret called API_URL with your production domain
           API_URL: ${{ secrets.API_URL || 'https://your-production-app.up.railway.app/upload_predictions' }}
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC || 'ipo_alerts_my_portfolio' }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC || 'ipo_alerts_v2' }}
         run: |
           python run_pipeline.py
 
