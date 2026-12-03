@@ -345,7 +345,7 @@ except Exception:
 # 3. Read flat file fallback
 txt_sent_names = set()
 try:
-    with open(ALERTS_FILE, "r") as f:
+    with open(ALERTS_FILE, "r", encoding="utf-8") as f:
         for line in f.read().splitlines():
             c = normalize_ipo_name(line)
             if c:
@@ -393,19 +393,21 @@ for _, row in df[df["decision_label"] == "INVEST"].iterrows():
         f"Price: ₹{row['ipo_price']}\n"
         f"(Closes today! Bidding ends 4:30 PM)"
     )
+    safe_title = f"INVEST ALERT: {clean_name} (Closes Today)".encode("latin-1", "ignore").decode("latin-1")
     headers = {
-        "Title": f"🟢 INVEST ALERT: {clean_name} (Closes Today)",
-        "Tags": "moneybag,chart_with_upwards_trend",
+        "Title": safe_title,
+        "Tags": "green_circle,moneybag,chart_with_upwards_trend",
         "Priority": "high",
         "Content-Type": "text/plain; charset=utf-8"
     }
     try:
-        requests.post(
+        ntfy_resp = requests.post(
             f"https://ntfy.sh/{NTFY_TOPIC}",
             data=msg.encode('utf-8'),
             headers=headers,
             timeout=10
         )
+        ntfy_resp.raise_for_status()
 
         # 1. Record in local SQLite
         try:
@@ -432,7 +434,7 @@ for _, row in df[df["decision_label"] == "INVEST"].iterrows():
 
         # 3. Append to text file (fallback)
         try:
-            with open(ALERTS_FILE, "a") as f:
+            with open(ALERTS_FILE, "a", encoding="utf-8") as f:
                 f.write(f"{clean_name}\n")
         except Exception:
             pass
