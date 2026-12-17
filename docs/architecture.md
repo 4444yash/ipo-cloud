@@ -1,109 +1,60 @@
-# System Architecture & Technical Specifications
-
-This document outlines the architecture, data pipeline flow, machine learning model specifications, and database schema for the IPO Predictor application.
-
----
-
-## ── SYSTEM ARCHITECTURE DIAGRAM ──
-
-The system runs in a hybrid structure: the **Web App** is hosted persistently (e.g. Railway) to serve users, while the **Data Pipeline** is run periodically (every 3 hours) on GitHub Actions to keep the server lightweight and free from memory footprint.
+# Architecture
 
 ```mermaid
 graph TD
-    subgraph GitHub Actions Pipeline (Every 3 Hours)
-        A[dail_scarper.py Scraper] -->|Scrapes Live GMP / Subs| B[(SQLite Raw Data)]
-        C[market_meter.py] -->|Fetches Nifty 50 & VIX| B
-        A -->|Scrapes Listings Prices| D[historical_scorer.py]
-        D -->|Calculates Accuracy| B
-        B -->|Reads Data| E[ipo_predicition.py ML]
-        E -->|TensorFlow Neural Net| F{INVEST Signal?}
-        F -->|Yes| G[ntfy.sh Alerts]
-        F -->|No / Yes| H[POST JSON payload]
+    subgraph "GitHub Actions (every 3h, tests first)"
+        A[dail_scarper.py] -->|live JSON + tracker JSON| B[(data/ipo_ml_withsme.db)]
+        B --> E[ipo_predicition.py]
+        E -->|closing day, before 16:30 IST| G[ntfy alert]
+        E -->|pre-cutoff calls| B
+        B --> D[historical_scorer.py]
+        C[market_meter.py]
     end
-
-    subgraph Live Production Server (FastAPI on Railway)
-        H -->|/upload_predictions| I[app.py API Endpoint]
-        I -->|Replaces Table| J[(Production SQLite)]
-        K[User Browser] -->|GET /today?key=xyz| L[Freemium Paywall Check]
-        L -->|Authorized| M[Returns Full ML predictions]
-        L -->|Locked| N[Returns Redacted ML predictions]
-        M --> K
-        N --> K
+    subgraph "Railway (FastAPI)"
+        I[app.py] --> J[(web SQLite)]
+        K[Browser] -->|GET /today /scorecard_data /status| I
     end
+    A -->|POST /upload_gmp_history| I
+    E -->|POST /upload_predictions| I
+    D -->|POST /upload_scorecard| I
+    C -->|POST /upload_market_meter| I
 ```
 
----
+All POSTs carry `X-Pipeline-Token`; the server whitelists columns and coerces types.
 
-## ── CORE MODULES ──
+## Scraper (`dail_scarper.py`)
 
-### 1. Data Collection Scraper (`dail_scarper.py`)
-- **Scraper Engine**: Utilizes Selenium Chrome Driver in Headless mode with robust connection retries.
-- **Data Source**: Scrapes live IPO table rows (GMT, Subscription rates, Prices, Sizes, Dates) from `investorgain.com`.
-- **Auto-Listing Safety Net**: Contains a date-based safety script `auto_mark_listed_by_date()` that automatically flags IPOs as `is_listed = 1` in the database once their listing date (or close date + 8 days) has passed.
+* Fetches `ipo-gmp-live/331` and `ipo-gmp-performance-tracker/377` over HTTPS (headless Chrome
+  only as a fallback) and decodes `reportTableData` from the Next.js flight payload.
+* Live fields used: `~id`, `~ipo_name`, `~ipo_category1` (SME/IPO), `~ipo_status1` (U/O/C/LP/LN),
+  `~gmp_percent_calc`, `~max_gmp1`, `Price (₹)`, `Sub`, `IPO Size`, `Lot`, `Anchor`,
+  `~Srt_Open`, `~Srt_Close`, `~Str_Listing` (ISO dates).
+* Tracker fields: `~id` (same id space), `Listing Price`, `Listing Day Close`, `Listing Dt`, `Symbol`.
+* Validation: required keys present, ≤20% unparseable rows, priced rows have plausible lot/price,
+  anchor column readable. Any failure → exit 1 → admin ntfy alert; the DB is not touched.
+* Matching: by `ig_id`, then exact name, then a unique normalised-name match. Never `LIKE`.
+* GMP is stored exactly as scraped, including real zeros.
 
-### 2. Machine Learning Predictor (`ipo_predicition.py`)
-- **Model Framework**: Dense Feed-Forward Artificial Neural Network (ANN) built and saved in Keras/TensorFlow.
-- **Scaler**: Pre-trained `StandardScaler` loaded from `scaler.pkl`.
-- **Features Extracted**:
-  - `gmp_pct` (Grey Market Premium % over issue price)
-  - `subscription_x` (Bidding subscription rate)
-  - `log_subscription`
-  - `ipo_size_cr` (Issue size in Crores)
-  - `log_ipo_size`
-  - `ipo_price` (Cut-off share price)
-  - `has_anchor` (Binary indicator of anchor segment existence)
-- **Decision Engine**:
-  - Automatically flags **INVEST** if the GMP % is $\ge 15\%$, or if GMP is $\ge 5\%$ AND the model's confidence rating is $\ge 70\%$. Otherwise, flags **SKIP**.
+## Model (`ipo_model.py`, `train_model.py`)
 
-### 3. Historical Scorer (`historical_scorer.py`)
-- Periodically matches ML predictions against listing gains in the performance tracker.
-- Calculates **Overall Model Accuracy** based strictly on the percentage of recommended "INVEST" predictions that generated a positive actual return on listing day.
+Target: no loss at listing (listing price ≥ issue price). Two logistic regressions ship in one
+bundle: `with_gmp` (`gmp_pct, log1p(subscription), log1p(issue size), has_anchor, is_sme`) and
+`no_gmp` (the same minus GMP), chosen per IPO by whether GMP is known. The scraper treats GMP as
+optional: a missing `~gmp_percent_calc` key, or 0 for every live priced IPO, is stored as NULL
+("not published"), and subscription history keeps being recorded. Decision rule (stricter for SME: anchor + GMP ≥ 25% + subscription ≥ 10x) and reasons live
+in `decide()` / `decision_reason()`; `train_model.py` reports the rule's no-loss rate overall, on
+point-in-time rows, on the later half of the data, and with GMP removed.
+Training rows: listed IPOs (excluding REIT/InvIT units), with GMP/subscription taken at the
+closing-day 16:30 IST cutoff from `ipo_gmp_history` when available. Evaluation is walk-forward;
+the script refuses to save a model that doesn't beat GMP-only ranking.
 
-### 4. Market Mood Meter (`market_meter.py`)
-- Uses `yfinance` to fetch the Nifty 50 Index current price and daily gain/loss, alongside the India VIX index value.
-- Computes a fear-and-greed style Market Mood Score ($0$ to $100$) to inform investment risks.
+## Tables
 
----
-
-## ── DATABASE SCHEMA ──
-
-The application uses SQLite as its primary database. The schema consists of four principal tables:
-
-### 1. `ipo_raw_data`
-Stores raw metadata scraped from the active IPO trackers.
-* `ipo_name` (TEXT, UNIQUE): Name of the IPO.
-* `gmp` (REAL): GMP price per share in Rupees.
-* `subscription_x` (REAL): Subscription multiples.
-* `ipo_price` (REAL): Issue share price.
-* `ipo_size_cr` (REAL): Total capital size.
-* `lot_size` (INTEGER): Retail lot size.
-* `listing_date` (TEXT): Expected listing date.
-* `has_anchor` (INTEGER): `1` if anchor book present, `0` otherwise.
-* `open_date` / `close_date` (TEXT): Bidding window timelines.
-* `is_listed` (INTEGER): Binary flag if listed on exchanges (`1` = Yes).
-* `listing_price` (REAL): First-day listings share price.
-* `scraped_at` (TIMESTAMP): Date record was created.
-
-### 2. `ipo_predictions`
-Stores predictions uploaded by the ML pipeline to serve the frontend.
-* `ipo_name` (TEXT)
-* `predicted_probability` (REAL): ML confidence percentage.
-* `gmp_pct` (REAL)
-* `final_decision` (INTEGER): `1` for INVEST, `0` for SKIP.
-* `decision_label` (TEXT)
-* `predicted_at` (TEXT)
-* `status` (TEXT): `"active"` or `"closed"`.
-
-### 3. `ipo_scorecard`
-Stores historical scoreboard entries to build the past performance layout.
-* `ipo_name` (TEXT)
-* `decision_label` (TEXT)
-* `actual_gain_pct` (REAL)
-* `was_correct` (INTEGER): `1` if model verdict matches outcomes.
-* `model_accuracy` (REAL): Running accuracy percentage.
-
-### 4. `vip_keys`
-Stores manually activated access codes for premium features.
-* `key` (TEXT, PRIMARY KEY): The secret unlock key.
-* `notes` (TEXT)
-* `created_at` (TIMESTAMP)
+| Table | Written by | Notes |
+| --- | --- | --- |
+| `ipo_raw_data` | scraper | one row per IPO; `ig_id` unique; ISO `*_dt` dates; `listing_price`, `nse_symbol` from tracker |
+| `ipo_gmp_history` | scraper | GMP/subscription per run while the IPO is unlisted (UTC timestamps) |
+| `prediction_log` | predictor | last prediction before each IPO's alert cutoff (the call of record) |
+| `sent_alerts` | predictor / web | `(clean_name, close_date)` de-dup key |
+| `ipo_predictions`, `ipo_scorecard`, `market_meter` | web | fixed-schema caches, replaced atomically on upload |
+| `vip_keys` | web | `sha256:` hashed keys, optional `expires_at` |

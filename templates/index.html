@@ -5,12 +5,13 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>IPO Predictor Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📈</text></svg>" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <!-- GMP history chart (detail modal) -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/date-fns@4.4.0/cdn.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.1.0/dist/chartjs-plugin-annotation.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js" integrity="sha384-jb8JQMbMoBUzgWatfe6COACi2ljcDdZQ2OxczGA3bGNeWe+6DChMTBJemed7ZnvJ" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/date-fns@4.4.0/cdn.min.js" integrity="sha384-jLQHSH1ef61JEPYWhA37nQNJ1WEhX+gupzn32A+vhUzWLVF36KTNXTZhauPCzjMh" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0/dist/chartjs-adapter-date-fns.bundle.min.js" integrity="sha384-cVMg8E3QFwTvGCDuK+ET4PD341jF3W8nO1auiXfuZNQkzbUUiBGLsIQUE+b1mxws" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation@3.1.0/dist/chartjs-plugin-annotation.min.js" integrity="sha384-3N9GHhCtN3CQef6tNfqgZlv7sQLYIkcChN+uaTZ7xVdzKYp/SjBNPxa92+hM7EAY" crossorigin="anonymous"></script>
   <style>
     *,
     *::before,
@@ -257,9 +258,20 @@
     }
 
     .badge.sme {
-      background: var(--badge-bg);
-      color: var(--text);
-      border: 1px solid var(--border);
+      background: rgba(245, 158, 11, 0.12);
+      color: #f59e0b;
+      border: 1px solid rgba(245, 158, 11, 0.35);
+    }
+
+    .sme-warning {
+      margin-top: 12px;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #f59e0b;
+      background: rgba(245, 158, 11, 0.08);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      border-radius: 4px;
+      padding: 8px 10px;
     }
 
     .badge.mainboard {
@@ -1172,19 +1184,22 @@
       <div class="logo-icon">📈</div>
       <div>
         <h1>IPO Predictor</h1>
-        <p>Live ML-powered investment signals</p>
+        <p>GMP + subscription model for IPO listing gains</p>
       </div>
     </div>
     <div class="header-right">
       <button class="theme-btn" id="theme-toggle" onclick="toggleTheme()" title="Toggle Theme">🌓</button>
-      <!-- 👇 VIP Active badge -->
+      {% if paywall_enabled %}
       <span class="vip-status-badge" id="vip-header-badge" style="display: none;">👑 VIP Active</span>
+      {% endif %}
       <span id="last-updated">Fetching data…</span>
-      <button id="refresh-btn" onclick="triggerSync()">⚡ Sync Latest Data</button>
+      <button id="refresh-btn" onclick="triggerSync()" title="Reload the latest published data">↻ Refresh</button>
     </div>
   </header>
 
   <main class="main-container">
+
+  <div id="stale-banner" style="display:none; margin: 0 0 16px; padding: 12px 16px; border-radius: 4px; border: 1px solid #f59e0b; background: rgba(245,158,11,0.08); color: #f59e0b; font-size: 13px;"></div>
 
   <div class="stats-bar">
     <div class="stat-card total">
@@ -1236,12 +1251,13 @@
     </div>
   </div>
 
-  <!-- ── PAYWALL BANNER ── -->
+  <!-- ── PAYWALL BANNER (only rendered when PAYWALL_ENABLED=true) ── -->
+  {% if paywall_enabled %}
   <div class="paywall-section" id="paywall-banner" style="display: none;">
     <div class="paywall-card">
       <div class="paywall-info">
-        <div class="paywall-title">🔒 Unlock Neural Network Predictions</div>
-        <div class="paywall-desc">Get instant access to AI Investment Probability Ratings and exact skip/invest decision tags. Send <strong>₹299/month</strong> to our UPI ID, then enter your activated access key!</div>
+        <div class="paywall-title">🔒 Unlock Model Predictions</div>
+        <div class="paywall-desc">Get access to model probability ratings and INVEST/SKIP signals. Send <strong>₹299/month</strong> to our UPI ID, then enter your activated access key.</div>
       </div>
       <div class="paywall-action">
         <div class="upi-badge">📲 GPay / UPI ID: <strong id="upi-display">{{ upi_id }}</strong></div>
@@ -1252,6 +1268,7 @@
       </div>
     </div>
   </div>
+  {% endif %}
 
   <!-- ── FILTERS & CONTROLS ── -->
   <div class="control-panel">
@@ -1302,7 +1319,7 @@
     </div>
     <div style="background: var(--bg); padding: 16px; border-radius: 4px; border: 1px solid var(--border);">
       <h3 style="font-size: 14px; font-weight: 600; color: var(--accent); margin-bottom: 8px; display: flex; align-items: center; gap: 6px;">🕒 Bidding Timing</h3>
-      <p style="font-size: 13px; color: var(--muted); line-height: 1.5;">Check final subscription trends and our AI predictions on the <strong>last day of bidding (Day 3)</strong> before applying to avoid sudden drops.</p>
+      <p style="font-size: 13px; color: var(--muted); line-height: 1.5;">Check final subscription trends and our model signals on the <strong>last day of bidding (Day 3)</strong> before applying to avoid sudden drops.</p>
     </div>
   </div>
 
@@ -1315,8 +1332,35 @@
     </div>
   </div>
 
+  <p style="margin: 28px 0 8px; font-size: 12px; line-height: 1.6; color: var(--muted);">
+    <strong>Disclaimer:</strong> Signals are generated automatically from grey-market premium (GMP), subscription and
+    anchor data published by third parties, using a statistical model. GMP is unofficial and can change quickly.
+    Past performance does not guarantee future listing gains, and allotment is not guaranteed. This is not investment
+    advice; do your own research or consult a SEBI-registered adviser before investing.
+  </p>
+
   <script>
     const circumference = 2 * Math.PI * 22; // r=22
+    const PAYWALL_ENABLED = {{ 'true' if paywall_enabled else 'false' }};
+    const STALE_AFTER_HOURS = 6;
+
+    // Every value that comes from the API is escaped before it goes into innerHTML.
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/[&<>"'`]/g, ch => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;', '`': '&#96;'
+      })[ch]);
+    }
+    const num = v => (typeof v === 'number' && isFinite(v)) ? v : null;
+    const decisionClass = label => label === 'INVEST' ? 'invest' : (label === 'LOCKED' ? 'locked' : 'skip');
+    const typeLabel = t => t === 'SME' ? 'SME' : 'Mainboard';
+
+    function timeAgo(date) {
+      const mins = Math.round((Date.now() - date.getTime()) / 60000);
+      if (mins < 60) return `${mins} min ago`;
+      const hrs = Math.round(mins / 60);
+      return hrs < 48 ? `${hrs} h ago` : `${Math.round(hrs / 24)} days ago`;
+    }
+
     let allIpos = [];
     let gmpHistoryChart = null;
     let currentTab = 'all';
@@ -1325,6 +1369,7 @@
 
     function makeRing(prob, label) {
       const cls = label === 'INVEST' ? 'invest' : 'skip';
+      prob = num(prob) ?? 0;
       const offset = circumference * (1 - prob);
       return `
       <div class="prob-ring ${cls}">
@@ -1341,12 +1386,12 @@
     }
 
     function getExpectedProfitText(ipo) {
-      if (ipo.gmp == null || ipo.lot_size == null || ipo.gmp_pct == null) {
+      if (num(ipo.gmp) == null || !num(ipo.lot_size) || num(ipo.gmp_pct) == null) {
         return '—';
       }
       const profit = Math.round(ipo.gmp * ipo.lot_size);
       const sign = profit >= 0 ? '+' : '';
-      return `Expected Listing Profit: ${sign}₹${profit.toLocaleString('en-IN')} per lot (${sign}${ipo.gmp_pct.toFixed(1)}% gain)`;
+      return `${sign}₹${profit.toLocaleString('en-IN')} per lot <em>if allotted</em> and it lists at the current GMP (${sign}${ipo.gmp_pct.toFixed(1)}%)`;
     }
 
     function getDemandMeterText(sub) {
@@ -1376,36 +1421,34 @@
     }
 
     function makeCard(ipo, index) {
-      const label = ipo.decision_label || 'SKIP';
+      const label = ipo.decision_label === 'INVEST' || ipo.decision_label === 'LOCKED' ? ipo.decision_label : 'SKIP';
       const isLocked = label === 'LOCKED';
-      const cls = isLocked ? 'locked' : (label === 'INVEST' ? 'invest' : 'skip');
-      const prob = ipo.predicted_probability ?? 0;
-      const gmp = ipo.gmp_pct != null ? ipo.gmp_pct.toFixed(1) + '%' : '—';
-      const sub = ipo.subscription_x != null ? ipo.subscription_x.toFixed(1) + 'x' : '—';
-      const price = ipo.ipo_price != null ? '₹' + ipo.ipo_price : '—';
-      const anchor = ipo.has_anchor ? 'Anchor investors' : 'No anchor';
-      
-      // Dynamic open/close/listing dates extraction (no emojis)
-      const open = ipo.open_date ? `Open: ${ipo.open_date}` : '';
-      const close = ipo.close_date ? `Close: ${ipo.close_date}` : '';
-      const listing = ipo.listing_date ? `Listing: ${ipo.listing_date}` : '';
-      
-      const type = ipo.ipo_type || 'Mainboard';
+      const cls = decisionClass(label);
+      const prob = num(ipo.predicted_probability) ?? 0;
+      const gmp = num(ipo.gmp_pct) != null ? ipo.gmp_pct.toFixed(1) + '%' : '—';
+      const sub = num(ipo.subscription_x) != null ? ipo.subscription_x.toFixed(1) + 'x' : 'Not open';
+      const price = num(ipo.ipo_price) != null ? '₹' + ipo.ipo_price : '—';
+      const anchor = ipo.has_anchor === 1 ? 'Anchor investors' : (ipo.has_anchor === 0 ? 'No anchor' : 'Anchor: unknown');
+
+      const open = ipo.open_date ? `Open: ${escapeHtml(ipo.open_date)}` : '';
+      const close = ipo.close_date ? `Close: ${escapeHtml(ipo.close_date)}` : '';
+      const listing = ipo.listing_date ? `Listing: ${escapeHtml(ipo.listing_date)}` : '';
+
+      const type = typeLabel(ipo.ipo_type);
       const typeCls = type === 'SME' ? 'sme' : 'mainboard';
 
       const icon = isLocked ? '🔒' : (label === 'INVEST' ? '▲' : '▼');
-      const badgeLabel = isLocked ? 'LOCKED (AI)' : label;
-      const onclickAttr = isLocked ? '' : `onclick="showModal(${index})"`;
+      const badgeLabel = isLocked ? 'LOCKED' : label;
+      const onclickAttr = isLocked ? '' : `onclick="showModal(${Number(index)})"`;
       const isClosed = ipo.status === 'closed';
 
-      // Clean score display
       const scoreDisplay = isLocked ? '🔒' : `${Math.round(prob * 100)}%`;
 
       return `
       <div class="card ${cls}" ${onclickAttr}>
         <div class="card-header">
           <div>
-            <div class="ipo-name">${ipo.ipo_name}</div>
+            <div class="ipo-name">${escapeHtml(ipo.ipo_name)}</div>
             <div style="margin-top:8px; display: flex; gap: 8px; flex-wrap: wrap;">
               <span class="badge ${isLocked ? 'skip' : cls}">${icon} ${badgeLabel}</span>
               <span class="badge ${typeCls}">${type}</span>
@@ -1414,7 +1457,7 @@
           </div>
           <div class="card-score">
             <div class="score-num ${isLocked ? 'skip' : cls}">${scoreDisplay}</div>
-            <div class="score-label">AI Score</div>
+            <div class="score-label">No-loss chance</div>
           </div>
         </div>
         <div class="metrics">
@@ -1432,10 +1475,12 @@
           </div>
           <div class="metric">
             <div class="m-label">GMP (Per Share)</div>
-            <div class="m-value">${ipo.gmp != null ? '₹' + ipo.gmp : '—'}</div>
+            <div class="m-value">${num(ipo.gmp) != null ? '₹' + ipo.gmp : '—'}</div>
           </div>
         </div>
         <div class="anchor-pill">${anchor}</div>
+        ${type === 'SME' ? `<div class="sme-warning">⚠️ <strong>SME IPO: higher risk.</strong> Small company, stricter INVEST bar.
+          ${num(ipo.lot_size) && num(ipo.ipo_price) ? `1 lot ≈ ₹${Math.round(ipo.lot_size * ipo.ipo_price).toLocaleString('en-IN')}; ` : ''}large minimum investment and shares can be hard to sell after listing.</div>` : ''}
         <div class="listing-info" style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; line-height: 1.4;">
           ${open ? `<span>${open}</span>` : ''}
           ${close ? `<span>${close}</span>` : ''}
@@ -1474,7 +1519,7 @@
           }
         }
         if (searchQuery) {
-          return ipo.ipo_name.toLowerCase().includes(searchQuery);
+          return String(ipo.ipo_name || '').toLowerCase().includes(searchQuery);
         }
         return true;
       });
@@ -1490,9 +1535,10 @@
         } else if (sortCriteria === 'sub-desc') {
           return (b.subscription_x ?? 0) - (a.subscription_x ?? 0);
         } else if (sortCriteria === 'date-asc') {
-          return (a.listing_date || '').localeCompare(b.listing_date || '');
+          // ISO dates (YYYY-MM-DD) sort correctly as strings; "DD-Mon" did not.
+          return (a.close_dt || '9999').localeCompare(b.close_dt || '9999');
         } else { // 'date-desc'
-          return (b.listing_date || '').localeCompare(a.listing_date || '');
+          return (b.close_dt || '').localeCompare(a.close_dt || '');
         }
       });
 
@@ -1509,17 +1555,20 @@
     }
 
     function generateAIVerdict(ipo) {
-      const gmpPct = ipo.gmp_pct ?? 0;
-      const sub = ipo.subscription_x ?? 0;
-      const size = ipo.ipo_size_cr ?? 0;
+      const gmpKnown = num(ipo.gmp_pct) != null;
+      const gmpPct = num(ipo.gmp_pct) ?? 0;
+      const sub = num(ipo.subscription_x) ?? 0;
+      const size = num(ipo.ipo_size_cr) ?? 0;
+      const safeName = escapeHtml(ipo.ipo_name);
+      const reason = ipo.decision_reason ? `<strong>Why:</strong> ${escapeHtml(ipo.decision_reason)}.<br/><br/>` : '';
       const anchor = ipo.has_anchor === 1;
-      const prob = ipo.predicted_probability ?? 0;
+      const prob = num(ipo.predicted_probability) ?? 0;
       const decision = ipo.decision_label || 'SKIP';
       
       let analysis = "";
       
       if (decision === 'INVEST') {
-        analysis += `🤖 <strong>AI Neural Network Verdict:</strong> Our ML model recommends an <strong>INVEST</strong> signal for <strong>${ipo.ipo_name}</strong> with a probability rating of <strong>${Math.round(prob * 100)}%</strong>.<br/><br/>`;
+        analysis += `🤖 <strong>Model verdict:</strong> <strong>INVEST</strong> for <strong>${safeName}</strong>. Estimated chance it lists at or above the issue price (no loss): <strong>${Math.round(prob * 100)}%</strong>.<br/><br/>` + reason;
         analysis += `<strong>Key Strength Factors:</strong><br/>`;
         let bulletCount = 0;
         
@@ -1550,14 +1599,17 @@
         }
         
         if (bulletCount === 0) {
-          analysis += `• The Neural Network detected complex historical features indicating a high listing success probability based on similar historical IPO profiles.<br/>`;
+          analysis += `• The combination of GMP, subscription, anchor backing and issue size scored above the INVEST threshold on the model trained on past listings.<br/>`;
         }
       } else {
-        analysis += `🤖 <strong>AI Neural Network Verdict:</strong> Our ML model recommends a <strong>SKIP</strong> signal for <strong>${ipo.ipo_name}</strong> (probability rating: <strong>${Math.round(prob * 100)}%</strong>).<br/><br/>`;
+        analysis += `🤖 <strong>Model verdict:</strong> <strong>SKIP</strong> for <strong>${safeName}</strong> (estimated chance of no loss: <strong>${Math.round(prob * 100)}%</strong>).<br/><br/>` + reason;
         analysis += `<strong>Risk Warning Factors:</strong><br/>`;
         let bulletCount = 0;
         
-        if (gmpPct < 5) {
+        if (!gmpKnown) {
+          analysis += `• <strong>No grey-market data:</strong> GMP is not being published for this IPO, so the signal relies on anchor backing and subscription.<br/>`;
+          bulletCount++;
+        } else if (gmpPct < 5) {
           analysis += `• <strong>Negligible Grey Market Premium:</strong> The GMP is extremely low or negative at <strong>${gmpPct.toFixed(1)}%</strong>, which carries a severe listing-day discount risk.<br/>`;
           bulletCount++;
         }
@@ -1578,7 +1630,7 @@
         }
         
         if (bulletCount === 0) {
-          analysis += `• The Neural Network flagged this IPO as carrying higher risks of negative listing gains based on similar historical profiles.<br/>`;
+          analysis += `• INVEST requires an anchor book plus one of: GMP ≥ 15%, GMP ≥ 5% with a no-loss chance ≥ 70%, or subscription ≥ 10x (and never a negative GMP). SME IPOs need anchor + GMP ≥ 25% + subscription ≥ 10x. This IPO does not meet that bar.<br/>`;
         }
       }
       
@@ -1591,9 +1643,9 @@
       
       document.getElementById('modal-title').textContent = ipo.ipo_name;
       
-      const type = ipo.ipo_type || 'Mainboard';
+      const type = typeLabel(ipo.ipo_type);
       const typeCls = type === 'SME' ? 'sme' : 'mainboard';
-      const label = ipo.decision_label || 'SKIP';
+      const label = ipo.decision_label === 'INVEST' || ipo.decision_label === 'LOCKED' ? ipo.decision_label : 'SKIP';
       const isLocked = label === 'LOCKED';
       const decisionCls = label === 'INVEST' ? 'invest' : 'skip';
       const icon = label === 'INVEST' ? '▲' : '▼';
@@ -1604,22 +1656,24 @@
       `;
       
       const verdictCard = document.getElementById('modal-verdict-card');
-      const prob = ipo.predicted_probability ?? 0;
+      const prob = num(ipo.predicted_probability) ?? 0;
       verdictCard.className = `modal-verdict-card ${decisionCls}`;
       
       document.getElementById('modal-verdict-ring').innerHTML = makeRing(prob, label);
       document.getElementById('modal-verdict-title').textContent = label === 'INVEST' 
         ? 'INVEST Recommendation' 
         : 'SKIP Signal';
-      document.getElementById('modal-verdict-prob').textContent = `Neural Network Confidence: ${Math.round(prob * 100)}%`;
+      document.getElementById('modal-verdict-prob').textContent = `Estimated chance of no loss at listing: ${Math.round(prob * 100)}%`;
       
-      document.getElementById('modal-analysis-text').innerHTML = generateAIVerdict(ipo);
+      document.getElementById('modal-analysis-text').innerHTML = (type === 'SME'
+        ? `<div class="sme-warning" style="margin:0 0 12px;">⚠️ <strong>SME IPO: higher risk.</strong> SME companies are small, disclose less than mainboard companies, need a large minimum investment, and their shares trade in big lots that can be hard to sell. This site only says INVEST on an SME when it has anchor investors, a grey-market premium of 25%+ and 10x+ subscription. If you are new to IPOs, prefer mainboard IPOs.</div>`
+        : '') + generateAIVerdict(ipo);
       
-      const gmpPct = ipo.gmp_pct != null ? ipo.gmp_pct.toFixed(1) + '%' : '—';
-      const price = ipo.ipo_price != null ? '₹' + ipo.ipo_price : '—';
-      const gmpRs = ipo.gmp != null ? '₹' + ipo.gmp : '—';
-      const lot = ipo.lot_size ? `${ipo.lot_size} shares (₹${(ipo.lot_size * (ipo.ipo_price || 0)).toLocaleString('en-IN')})` : '—';
-      const size = ipo.ipo_size_cr ? `₹${ipo.ipo_size_cr} Cr` : '—';
+      const gmpPct = num(ipo.gmp_pct) != null ? ipo.gmp_pct.toFixed(1) + '%' : '—';
+      const price = num(ipo.ipo_price) != null ? '₹' + ipo.ipo_price : '—';
+      const gmpRs = num(ipo.gmp) != null ? '₹' + ipo.gmp + (num(ipo.max_gmp) ? ` (peak ₹${ipo.max_gmp})` : '') : '—';
+      const lot = num(ipo.lot_size) ? `${ipo.lot_size} shares (₹${(ipo.lot_size * (ipo.ipo_price || 0)).toLocaleString('en-IN')})` : '—';
+      const size = num(ipo.ipo_size_cr) ? `₹${ipo.ipo_size_cr} Cr` : '—';
       
       const expectedProfitVal = isLocked ? '🔒 LOCKED (AI)' : getExpectedProfitText(ipo);
       const demandMeterVal = getDemandMeterText(ipo.subscription_x);
@@ -1635,7 +1689,7 @@
       document.getElementById('modal-date-open').textContent = ipo.open_date || '—';
       document.getElementById('modal-date-close').textContent = ipo.close_date || '—';
       document.getElementById('modal-date-listing').textContent = ipo.listing_date || '—';
-      document.getElementById('modal-anchor-backing').textContent = ipo.has_anchor ? '✅ Anchor Book Present' : '❌ No Anchor Segment';
+      document.getElementById('modal-anchor-backing').textContent = ipo.has_anchor === 1 ? '✅ Anchor Book Present' : (ipo.has_anchor === 0 ? '❌ No Anchor Segment' : 'Unknown');
       
       // Contextual Tip generation
       let tipHtml = "";
@@ -1654,6 +1708,11 @@
       document.getElementById('detail-modal').classList.add('active');
 
       loadGmpHistoryChart(ipo);
+    }
+
+    function parseIsoDate(str) {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(str || '');
+      return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
     }
 
     // Parses "DD-Mon" (no year) date strings used across the app into a real Date,
@@ -1695,7 +1754,8 @@
       try {
         const res = await fetch('/gmp_history?ipo_name=' + encodeURIComponent(ipo.ipo_name));
         const data = await res.json();
-        if (Array.isArray(data)) history = data;
+        // Rows with no GMP (site stopped publishing it) only carry subscription; skip them here.
+        if (Array.isArray(data)) history = data.filter(h => h && h.scraped_at && num(h.gmp_pct) != null);
       } catch (e) {
         console.error('Failed to load GMP history:', e);
       }
@@ -1708,14 +1768,15 @@
 
       const points = history
         .filter(h => h.scraped_at)
-        .map(h => ({ x: new Date(h.scraped_at), y: h.gmp_pct }));
+        // scraped_at is stored in UTC without a zone suffix
+        .map(h => ({ x: new Date(String(h.scraped_at).replace(' ', 'T') + (/[zZ+]/.test(h.scraped_at) ? '' : 'Z')), y: h.gmp_pct }));
 
       // Build vertical marker lines for the important IPO milestones, only when present.
       const annotations = {};
       const markers = [
-        { key: 'open', label: 'Open', date: parseShortDate(ipo.open_date), color: '#387ed1' },
-        { key: 'close', label: 'Close', date: parseShortDate(ipo.close_date), color: '#df3b3b' },
-        { key: 'listing', label: 'Listing', date: parseShortDate(ipo.listing_date), color: '#00b074' },
+        { key: 'open', label: 'Open', date: parseIsoDate(ipo.open_dt) || parseShortDate(ipo.open_date), color: '#387ed1' },
+        { key: 'close', label: 'Close', date: parseIsoDate(ipo.close_dt) || parseShortDate(ipo.close_date), color: '#df3b3b' },
+        { key: 'listing', label: 'Listing', date: parseIsoDate(ipo.listing_dt) || parseShortDate(ipo.listing_date), color: '#00b074' },
       ];
       markers.forEach(m => {
         if (!m.date) return;
@@ -1793,25 +1854,11 @@
     }
 
     async function triggerSync() {
+      // The pipeline runs on a schedule (GitHub Actions); this just reloads the latest published data.
       const btn = document.getElementById('refresh-btn');
-      const originalText = btn.textContent;
       btn.disabled = true;
-      btn.textContent = '⏳ Syncing...';
-      
-      try {
-        await fetch('/refresh-pipeline', { method: 'POST' });
-        setTimeout(() => {
-          loadData();
-          loadScorecard();
-          loadMarketMeter();
-          btn.disabled = false;
-          btn.textContent = originalText;
-        }, 3000);
-      } catch (e) {
-        console.error(e);
-        btn.disabled = false;
-        btn.textContent = originalText;
-      }
+      await Promise.allSettled([loadData(), loadScorecard(), loadMarketMeter()]);
+      btn.disabled = false;
     }
 
     function toggleTheme() {
@@ -1821,7 +1868,7 @@
 
     function activateVIPKey() {
       const field = document.getElementById('key-input-field');
-      const key = field.value.trim();
+      const key = field ? field.value.trim() : '';
       if (!key) {
         alert("⚠️ Please enter an Access Key!");
         return;
@@ -1830,58 +1877,69 @@
       loadData();
     }
 
+    function updateFreshness(data) {
+      const label = document.getElementById('last-updated');
+      const banner = document.getElementById('stale-banner');
+      const times = data.map(d => Date.parse(d.predicted_at)).filter(t => !isNaN(t));
+      if (!times.length) {
+        label.textContent = 'No data yet';
+        banner.style.display = 'none';
+        return;
+      }
+      const latest = new Date(Math.max(...times));
+      label.textContent = `Data updated ${timeAgo(latest)}`;
+      label.title = latest.toLocaleString('en-IN');
+      const ageHours = (Date.now() - latest.getTime()) / 3600000;
+      if (ageHours > STALE_AFTER_HOURS) {
+        banner.textContent = `⚠️ These signals were last refreshed ${timeAgo(latest)}. GMP and subscription may have changed since; treat them with caution until the next update.`;
+        banner.style.display = 'block';
+      } else {
+        banner.style.display = 'none';
+      }
+    }
+
     async function loadData() {
       const grid = document.getElementById('grid');
       grid.innerHTML = '<div id="loading"><div class="spinner"></div>Loading predictions…</div>';
 
       try {
-        const vipKey = localStorage.getItem('vip_key') || '';
-        const res = await fetch('/today?key=' + encodeURIComponent(vipKey));
+        const vipKey = PAYWALL_ENABLED ? (localStorage.getItem('vip_key') || '') : '';
+        const res = await fetch('/today' + (vipKey ? '?key=' + encodeURIComponent(vipKey) : ''));
         const data = await res.json();
 
         if (!Array.isArray(data)) {
-          grid.innerHTML = `<div id="empty">⚠️ ${data.error || 'Unexpected server response.'}</div>`;
+          grid.innerHTML = `<div id="empty">⚠️ ${escapeHtml(data.error || 'Unexpected server response.')}</div>`;
           return;
         }
 
-        const isLocked = data.some(d => d.decision_label === 'LOCKED');
-        const paywallBanner = document.getElementById('paywall-banner');
-        const vipHeaderBadge = document.getElementById('vip-header-badge');
-
-        if (isLocked) {
-          paywallBanner.style.display = 'block';
-          vipHeaderBadge.style.display = 'none';
-          if (vipKey) {
+        if (PAYWALL_ENABLED) {
+          const isLocked = data.some(d => d.decision_label === 'LOCKED');
+          const paywallBanner = document.getElementById('paywall-banner');
+          const vipHeaderBadge = document.getElementById('vip-header-badge');
+          paywallBanner.style.display = isLocked ? 'block' : 'none';
+          vipHeaderBadge.style.display = (!isLocked && vipKey) ? 'inline-flex' : 'none';
+          if (isLocked && vipKey) {
             alert("❌ Invalid or expired VIP Access Key. Please contact support or double check your entry.");
             localStorage.removeItem('vip_key');
             document.getElementById('key-input-field').value = '';
           }
-        } else {
-          paywallBanner.style.display = 'none';
-          if (vipKey) {
-            vipHeaderBadge.style.display = 'inline-flex';
-            vipHeaderBadge.title = `Access Key: ${vipKey}`;
-          } else {
-            vipHeaderBadge.style.display = 'none';
-          }
         }
 
-        document.getElementById('stat-total').textContent = data.length;
-        document.getElementById('stat-invest').textContent = data.filter(d => d.decision_label === 'INVEST').length;
-        document.getElementById('stat-skip').textContent = data.filter(d => d.decision_label === 'SKIP').length;
-
-        const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-        document.getElementById('last-updated').textContent = `Updated at ${now}`;
+        const live = data.filter(d => d.status !== 'closed');
+        document.getElementById('stat-total').textContent = live.length;
+        document.getElementById('stat-invest').textContent = live.filter(d => d.decision_label === 'INVEST').length;
+        document.getElementById('stat-skip').textContent = live.filter(d => d.decision_label === 'SKIP').length;
+        updateFreshness(data);
 
         if (!data.length) {
-          grid.innerHTML = '<div id="empty">😴 No predictions yet for today. Check back after the next pipeline run.</div>';
+          grid.innerHTML = '<div id="empty">😴 No live IPOs right now. Check back after the next update.</div>';
           return;
         }
 
         allIpos = data;
         onFilterChange();
       } catch (e) {
-        grid.innerHTML = `<div id="empty">❌ Failed to load data: ${e.message}</div>`;
+        grid.innerHTML = `<div id="empty">❌ Failed to load data: ${escapeHtml(e.message)}</div>`;
       }
     }
 
@@ -1897,52 +1955,84 @@
           return;
         }
 
-        const accuracy = data[0].model_accuracy != null ? data[0].model_accuracy.toFixed(1) + '%' : '—';
-        const heading = document.createElement('h3');
-        heading.style.cssText = "grid-column: 1/-1; color: var(--accent); margin-bottom: 10px; font-size: 16px; border-bottom: 1px solid var(--border); padding-bottom: 12px;";
-        heading.textContent = `🎯 INVEST Accuracy: ${accuracy} `;
+        const s = data[0];
+        const pct = v => num(v) != null ? v.toFixed(1) + '%' : '—';
+        const summary = document.createElement('div');
+        summary.style.cssText = "grid-column: 1/-1; border-bottom: 1px solid var(--border); padding-bottom: 14px; margin-bottom: 6px;";
+        summary.innerHTML = `
+          <div style="display:flex; flex-wrap:wrap; gap:22px; font-size:14px;">
+            <div><div class="m-label">INVEST calls that did not lose money</div><div class="m-value" style="color:var(--invest)">${pct(s.invest_no_loss_rate ?? s.model_accuracy)}</div>
+              ${num(s.invest_no_loss_ci_low) != null ? `<div style="font-size:11px; color:var(--muted);">likely range ${s.invest_no_loss_ci_low.toFixed(0)}–${s.invest_no_loss_ci_high.toFixed(0)}%</div>` : ''}</div>
+            <div><div class="m-label">INVEST calls per month</div><div class="m-value">${num(s.invest_picks_per_month) != null ? s.invest_picks_per_month.toFixed(1) : '—'}</div></div>
+            <div><div class="m-label">Avg gain on INVEST</div><div class="m-value">${pct(s.invest_avg_gain)}</div></div>
+            <div><div class="m-label">Worst INVEST result</div><div class="m-value" style="color:var(--skip)">${pct(s.invest_worst_loss)}</div></div>
+            <div><div class="m-label">Losing IPOs avoided by SKIP</div><div class="m-value">${num(s.skip_avoided_losses) ?? '—'}</div></div>
+            <div><div class="m-label">Missed gains &gt;10%</div><div class="m-value">${num(s.missed_gains) ?? '—'}</div></div>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:12px; margin-top:14px;">
+            ${[['All INVEST calls', s.invest_calls, s.invest_positive_rate, s.invest_flat_rate, s.invest_loss_rate],
+               ['Mainboard', s.mb_invest_calls, s.mb_positive_rate, s.mb_flat_rate, s.mb_loss_rate],
+               ['SME (stricter rule)', s.sme_invest_calls, s.sme_positive_rate, s.sme_flat_rate, s.sme_loss_rate]]
+              .map(([name, n, pos, flat, loss]) => `
+              <div class="metric" style="min-width:210px; flex:1;">
+                <div class="m-label">${name} · ${num(n) ?? '—'} calls</div>
+                <div style="font-size:13px; margin-top:4px; line-height:1.6;">
+                  <span style="color:var(--invest)">▲ Listed higher ${pct(pos)}</span><br/>
+                  <span>● Listed at issue price (0%) ${pct(flat)}</span><br/>
+                  <span style="color:var(--skip)">▼ Listed lower ${pct(loss)}</span>
+                </div>
+              </div>`).join('')}
+          </div>
+          <div style="margin-top:10px; font-size:12px; color:var(--muted); line-height:1.5;">
+            Goal: protect your money. A call counts as correct when an INVEST IPO listed at or above its issue price.
+            Graded on ${num(s.graded_ipos) ?? '—'} listed IPOs (${num(s.invest_calls) ?? '—'} INVEST calls).
+            <strong>Live</strong> = the call this site actually published before bidding closed.
+            <strong>Backtest</strong> = what the model would have said using only data available at that time.
+          </div>`;
 
         const cards = data.map(ipo => {
-          const label = ipo.decision_label || 'SKIP';
+          const label = ipo.decision_label === 'INVEST' ? 'INVEST' : 'SKIP';
           const cls = label === 'INVEST' ? 'invest' : 'skip';
-          const gain = ipo.actual_gain_pct != null ? ipo.actual_gain_pct.toFixed(1) + '%' : '—';
-          const correct = ipo.was_correct === 1 ? '✅ CORRECT' : '❌ MISS';
-          const correctCls = ipo.was_correct === 1 ? 'invest' : 'skip';
+          const gain = num(ipo.actual_gain_pct) != null ? ipo.actual_gain_pct.toFixed(1) + '%' : '—';
+          // A SKIP on a small (<=10%) gain cost nothing: shown as neutral, not as a failure.
+          const neutral = ipo.decision_label !== 'INVEST' && ipo.was_correct !== 1 && num(ipo.actual_gain_pct) != null && ipo.actual_gain_pct <= 10;
+          const correctCls = neutral ? 'mainboard' : (ipo.was_correct === 1 ? 'invest' : 'skip');
+          const borderVar = neutral ? 'border' : correctCls;
+          const mark = neutral ? '➖' : (ipo.was_correct === 1 ? '✅' : '❌');
+          const outcome = escapeHtml(ipo.outcome_label || (ipo.was_correct === 1 ? 'Correct' : 'Miss'));
+          const source = ipo.source === 'live' ? 'Live call' : 'Backtest';
 
           return `
-          <div class="card" style="opacity: 0.85; border-left: 4px solid var(--${correctCls});">
+          <div class="card" style="opacity: 0.9; border-left: 4px solid var(--${borderVar});">
             <div class="card-header">
               <div>
-                <div class="ipo-name" style="font-size: 14px;">${ipo.ipo_name}</div>
-                <div style="margin-top:8px">
-                  <span class="badge ${cls}">Predicted: ${label}</span>
-                  <span class="badge ${correctCls}" style="margin-left: 6px;">${correct}</span>
+                <div class="ipo-name" style="font-size: 14px;">${escapeHtml(ipo.ipo_name)}</div>
+                <div style="margin-top:8px; display:flex; gap:6px; flex-wrap:wrap;">
+                  <span class="badge ${cls}">${label}</span>
+                  <span class="badge ${correctCls}">${mark} ${outcome}</span>
+                  <span class="badge mainboard" title="${ipo.source === 'live' ? 'Published before bidding closed' : 'Walk-forward backtest'}">${source}</span>
                 </div>
               </div>
             </div>
             <div class="metrics">
               <div class="metric">
-                <div class="m-label">GMP at IPO</div>
-                <div class="m-value" style="font-size: 14px;">${ipo.gmp_pct != null ? ipo.gmp_pct.toFixed(1) + '%' : '—'}</div>
+                <div class="m-label">GMP at decision</div>
+                <div class="m-value" style="font-size: 14px;">${pct(ipo.gmp_pct)}</div>
               </div>
               <div class="metric">
-                <div class="m-label">Actual Listing Gain</div>
-                <div class="m-value" style="font-size: 14px; color: ${ipo.actual_gain_pct > 0 ? 'var(--invest)' : 'var(--skip)'};">${gain}</div>
+                <div class="m-label">Listing gain (${escapeHtml(ipo.listing_date || '')})</div>
+                <div class="m-value" style="font-size: 14px; color: ${ipo.actual_gain_pct >= 0 ? 'var(--invest)' : 'var(--skip)'};">${gain}</div>
               </div>
             </div>
           </div>`;
         }).join('');
 
         grid.innerHTML = '';
-        grid.appendChild(heading);
+        grid.appendChild(summary);
         grid.insertAdjacentHTML('beforeend', cards);
 
       } catch (e) {
-        if (e.message.includes('404')) {
-          grid.innerHTML = `<div id="empty">⚠️ Scorecard endpoints are not loaded yet! Restart Uvicorn to apply changes.</div>`;
-        } else {
-          grid.innerHTML = `<div id="empty">❌ Failed to load scorecard: ${e.message}</div>`;
-        }
+        grid.innerHTML = `<div id="empty">❌ Failed to load scorecard: ${escapeHtml(e.message)}</div>`;
       }
     }
 
@@ -1956,7 +2046,7 @@
         const m = data[0];
 
         const score = m.score ?? 50;
-        const color = m.color || '#6366f1';
+        const color = /^#[0-9a-fA-F]{3,8}$/.test(m.color || '') ? m.color : '#6366f1';
         const mood = m.mood_label || 'Neutral';
 
         document.getElementById('gauge-score').textContent = score;
@@ -2040,13 +2130,13 @@
           <div id="modal-verdict-ring"></div>
           <div class="verdict-info">
             <div class="verdict-title" id="modal-verdict-title">Strong INVEST Recommendation</div>
-            <div class="verdict-prob" id="modal-verdict-prob">Neural Network Confidence: 84%</div>
+            <div class="verdict-prob" id="modal-verdict-prob">Chance of no loss: —</div>
           </div>
         </div>
 
         <!-- AI Verdict Text -->
         <div>
-          <div class="modal-section-title">AI Signal Analysis</div>
+          <div class="modal-section-title">Signal Analysis</div>
           <div class="modal-analysis-text" id="modal-analysis-text">
             AI analysis goes here...
           </div>

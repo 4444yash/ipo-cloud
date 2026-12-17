@@ -1,0 +1,132 @@
+{
+  "version": "nl-20261217",
+  "coefficients_with_gmp": {
+    "gmp_pct": 1.192,
+    "log_sub": 0.225,
+    "log_size": -0.448,
+    "has_anchor": 0.52,
+    "is_sme": -0.198
+  },
+  "coefficients_without_gmp": {
+    "log_sub": 0.623,
+    "log_size": -0.403,
+    "has_anchor": 0.605,
+    "is_sme": -0.183
+  },
+  "n_train_total": 277,
+  "n_eval": 217,
+  "target": "listing price >= issue price (no loss)",
+  "base_no_loss_rate": 0.77,
+  "auc_model": 0.753,
+  "auc_gmp_only": 0.711,
+  "brier": 0.155,
+  "auc_model_point_in_time": 0.736,
+  "auc_gmp_only_point_in_time": 0.704,
+  "all_ipos_mainboard": {
+    "picks": 94,
+    "positive_pct": 71.3,
+    "flat_pct": 10.6,
+    "loss_pct": 18.1,
+    "no_loss_rate": 0.819,
+    "no_loss_ci95": [
+      0.729,
+      0.884
+    ],
+    "avg_gain_pct": 14.16,
+    "worst_gain_pct": -38.12
+  },
+  "all_ipos_sme": {
+    "picks": 123,
+    "positive_pct": 56.1,
+    "flat_pct": 17.1,
+    "loss_pct": 26.8,
+    "no_loss_rate": 0.732,
+    "no_loss_ci95": [
+      0.647,
+      0.802
+    ],
+    "avg_gain_pct": 13.95,
+    "worst_gain_pct": -20.0
+  },
+  "rule_all": {
+    "picks": 68,
+    "positive_pct": 89.7,
+    "flat_pct": 8.8,
+    "loss_pct": 1.5,
+    "no_loss_rate": 0.985,
+    "no_loss_ci95": [
+      0.921,
+      0.997
+    ],
+    "avg_gain_pct": 36.57,
+    "worst_gain_pct": -10.14,
+    "picks_per_month": 11.4
+  },
+  "rule_mainboard": {
+    "picks": 53,
+    "positive_pct": 86.8,
+    "flat_pct": 11.3,
+    "loss_pct": 1.9,
+    "no_loss_rate": 0.981,
+    "no_loss_ci95": [
+      0.901,
+      0.997
+    ],
+    "avg_gain_pct": 25.1,
+    "worst_gain_pct": -10.14,
+    "picks_per_month": 8.9
+  },
+  "rule_sme": {
+    "picks": 15,
+    "positive_pct": 100.0,
+    "flat_pct": 0.0,
+    "loss_pct": 0.0,
+    "no_loss_rate": 1.0,
+    "no_loss_ci95": [
+      0.796,
+      1.0
+    ],
+    "avg_gain_pct": 77.13,
+    "worst_gain_pct": 46.6,
+    "picks_per_month": 2.5
+  },
+  "rule_point_in_time": {
+    "picks": 45,
+    "positive_pct": 88.9,
+    "flat_pct": 11.1,
+    "loss_pct": 0.0,
+    "no_loss_rate": 1.0,
+    "no_loss_ci95": [
+      0.921,
+      1.0
+    ],
+    "avg_gain_pct": 33.93,
+    "worst_gain_pct": 0.0
+  },
+  "rule_later_half": {
+    "picks": 28,
+    "positive_pct": 89.3,
+    "flat_pct": 10.7,
+    "loss_pct": 0.0,
+    "no_loss_rate": 1.0,
+    "no_loss_ci95": [
+      0.879,
+      1.0
+    ],
+    "avg_gain_pct": 36.95,
+    "worst_gain_pct": 0.0
+  },
+  "rule_without_gmp": {
+    "picks": 30,
+    "positive_pct": 90.0,
+    "flat_pct": 6.7,
+    "loss_pct": 3.3,
+    "no_loss_rate": 0.967,
+    "no_loss_ci95": [
+      0.833,
+      0.994
+    ],
+    "avg_gain_pct": 31.6,
+    "worst_gain_pct": -10.14
+  }
+}

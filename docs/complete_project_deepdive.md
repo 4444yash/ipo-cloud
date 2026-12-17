@@ -1,3 +1,7 @@
+> **Note (Dec 2026):** this deep-dive describes the original design (Selenium column scraping, Keras model,
+> unauthenticated upload endpoints, `GET /add-vip-key`). Those were replaced; see `README.md` and
+> `docs/architecture.md` for the current system.
+
 # IPO Predictor Dashboard — Complete A-Z Technical Deep Dive
 
 > **What is this document?** This is an exhaustive, interview-ready reference covering every detail of the IPO Predictor project: the business problem it solves, how every line of code works, why each technology was chosen, the system architecture, the data pipeline, the ML model, the frontend, the deployment strategy, and the current vulnerabilities. If a question can be asked about this project, the answer is in this document.

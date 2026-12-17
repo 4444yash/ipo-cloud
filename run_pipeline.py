@@ -1,84 +1,64 @@
+"""Run the full pipeline: scrape -> predict/alert -> scorecard -> market meter.
+
+Each step runs in its own process with the same interpreter, a timeout, and a real exit
+code. If a critical step fails and ADMIN_NTFY_TOPIC is set, the admin gets a push so a
+broken scraper is noticed the same day instead of silently serving stale data.
+"""
 import os
+import subprocess
 import sys
 import time
 
-if hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8')
+from ipo_core import configure_stdout, send_ntfy
+
+configure_stdout()
+
+STEPS = [
+    # (script, critical, timeout seconds)
+    ("dail_scarper.py", True, 600),
+    ("ipo_predicition.py", True, 300),
+    ("historical_scorer.py", False, 300),
+    ("market_meter.py", False, 120),
+]
+
+
+def run_step(script, timeout):
+    print("\n" + "=" * 50 + f"\n▶ {script}\n" + "=" * 50, flush=True)
+    start = time.time()
+    try:
+        code = subprocess.run([sys.executable, script], timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        print(f"⏱️ {script} timed out after {timeout}s")
+        code = 124
+    print(f"{'✅' if code == 0 else '❌'} {script} exited {code} in {time.time() - start:.0f}s", flush=True)
+    return code
 
 
 def run_all():
-    print("🚀 PIPELINE STARTED: Orchestrating your IPO workflow...")
+    failures = []
+    for script, critical, timeout in STEPS:
+        code = run_step(script, timeout)
+        if code != 0:
+            failures.append(script)
+            if critical:
+                break
+    if failures:
+        send_ntfy(os.getenv("ADMIN_NTFY_TOPIC", ""), "IPO pipeline failure",
+                  f"Failed step(s): {', '.join(failures)}. Check the GitHub Actions log.", priority="high", tags="warning")
+        critical_failed = any(s for s, c, _ in STEPS if c and s in failures)
+        print(f"\n{'❌' if critical_failed else '⚠️'} Pipeline finished with failures: {failures}")
+        return 1 if critical_failed else 0
+    print("\n✨ Pipeline complete.")
+    return 0
 
-    # --- STEP 1: RUN THE SCRAPER ---
-    print("\n" + "="*40)
-    print("🔹 STEP 1: Starting Scraper (dail_scarper.py)")
-    print("="*40)
-
-    # We use os.system to run the command just like a terminal
-    exit_code_1 = os.system("python dail_scarper.py")
-
-    if exit_code_1 != 0:
-        print("❌ CRITICAL ERROR: Scraper failed. Stopping pipeline.")
-        sys.exit(1)
-    else:
-        print("✅ Scraper finished successfully.")
-
-    # Tiny pause to ensure file system sync
-    time.sleep(2)
-
-    # --- STEP 2: RUN THE PREDICTOR ---
-    print("\n" + "="*40)
-    print("🔹 STEP 2: Starting Predictor (ipo_predicition.py)")
-    print("="*40)
-
-    exit_code_2 = os.system("python ipo_predicition.py")
-
-    if exit_code_2 != 0:
-        print("❌ CRITICAL ERROR: Prediction script failed.")
-        sys.exit(1)
-    else:
-        print("✅ Predictor finished successfully.")
-
-    # --- STEP 3: RUN THE HISTORICAL SCORER ---
-    print("\n" + "="*40)
-    print("🔹 STEP 3: Starting Scorecard Generator (historical_scorer.py)")
-    print("="*40)
-
-    exit_code_3 = os.system("python historical_scorer.py")
-
-    if exit_code_3 != 0:
-        print("⚠️ WARNING: Historical Scorecard script failed, but continuing.")
-    else:
-        print("✅ Scorecard Generator finished successfully.")
-
-    # --- STEP 4: RUN THE MARKET METER ---
-    print("\n" + "="*40)
-    print("🔹 STEP 4: Starting Market Condition Meter (market_meter.py)")
-    print("="*40)
-
-    exit_code_4 = os.system("python market_meter.py")
-
-    if exit_code_4 != 0:
-        print("⚠️ WARNING: Market Meter script failed, but continuing.")
-    else:
-        print("✅ Market Meter finished successfully.")
-
-    print("\n✨ PIPELINE COMPLETE: All data scraped and sent to API.")
 
 if __name__ == "__main__":
     if "--daemon" in sys.argv:
-        print("🕒 Running in Daemon Mode. Pipeline is scheduled to run daily at 15:00 (3 PM).")
-        print("   To change the time, edit 'run_pipeline.py'.")
-        try:
-            import schedule
-        except ImportError:
-            print("❌ Please run: pip install schedule")
-            sys.exit(1)
-            
+        import schedule  # pip install schedule
+        print("🕒 Daemon mode: running daily at 15:00 local time.")
         schedule.every().day.at("15:00").do(run_all)
-        
         while True:
             schedule.run_pending()
             time.sleep(60)
     else:
-        run_all()
+        sys.exit(run_all())

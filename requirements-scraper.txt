@@ -1,11 +1,10 @@
-pandas
+# Pipeline (GitHub Actions): scraper, predictor, scorer, market meter, training.
+# scikit-learn is pinned because model/ipo_model.joblib must be loaded by the same version that trained it.
 numpy==1.24.3
+pandas==2.0.3
 scikit-learn==1.3.2
-tensorflow==2.13.0
-joblib
-beautifulsoup4
-requests
-selenium
-webdriver-manager
-yfinance
-h5py==3.11.0
+joblib==1.3.2
+requests>=2.31,<3
+yfinance>=0.2.40
+# Only used as a fallback if plain HTTPS fetching of investorgain fails
+selenium>=4.15,<5
