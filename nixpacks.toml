@@ -1,5 +1,9 @@
+# Only used if Railway builds with Nixpacks instead of the Dockerfile. Web service only.
 [phases.setup]
-nixPkgs = ["python3", "chromium", "chromedriver"]
+nixPkgs = ["python311"]
 
-[phases.build]
-cmds = ["pip install -r requirements-scraper.txt", "pip install -r requirements-web.txt"]
+[phases.install]
+cmds = ["pip install -r requirements-web.txt"]
+
+[start]
+cmd = "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers"

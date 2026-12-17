@@ -1,170 +1,123 @@
-import sqlite3
-import pandas as pd
-import numpy as np
-import joblib
-import os
-import requests
-import sys
-from tensorflow.keras.models import load_model
+"""Honest track record of the INVEST/SKIP signal.
 
-if hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8')
-
-# ======================
-# CONFIGURATION
-# ======================
-DB_PATH = "data/ipo_ml_withsme.db"
-MODEL_PATH = "ipo_dl_model.h5"
-SCALER_PATH = "scaler.pkl"
-
-# 👇 Dynamic API URL resolution with fallback
-BASE_API_URL = os.getenv("API_URL")
-if BASE_API_URL:
-    SCORECARD_API_URL = BASE_API_URL.replace("upload_predictions", "upload_scorecard")
-else:
-    try:
-        from ipo_predicition import API_URL as base_url
-        SCORECARD_API_URL = base_url.replace("upload_predictions", "upload_scorecard")
-    except Exception:
-        SCORECARD_API_URL = "http://localhost:8000/upload_scorecard"
-
-PROB_THRESHOLD = 0.70
-GMP_MIN = 5.0
-GMP_AUTO_INVEST = 15.0
-
-print("\n" + "="*40)
-print("🔹 Historical Scorecard Generator")
-print("="*40)
-
-if not os.path.exists(MODEL_PATH) or not os.path.exists(SCALER_PATH):
-    print("❌ Error: Model or scaler not found.")
-    exit()
-
-
-model = load_model(MODEL_PATH)
-scaler = joblib.load(SCALER_PATH)
-
-conn = sqlite3.connect(DB_PATH)
-query = """
-SELECT ipo_name, gmp, subscription_x, ipo_price, ipo_size_cr, has_anchor, listing_price, listing_date
-FROM ipo_raw_data
-WHERE is_listed = 1 AND listing_price > 0
-ORDER BY scraped_at DESC
-LIMIT 200
+Each listed IPO is graded against the call that was (or would have been) made at the
+closing-day alert cutoff:
+  * source = "live":     the prediction actually logged by ipo_predicition.py before the cutoff
+  * source = "backtest": walk-forward model trained only on IPOs that listed earlier, using the
+                         GMP/subscription known at the cutoff (or the final values for IPOs that
+                         pre-date the GMP history; those are flagged point_in_time = 0)
+The goal is protecting money: an INVEST is correct when the IPO did not lose money at listing
+(listing price >= issue price). A SKIP is correct when the IPO listed below issue price.
 """
-df = pd.read_sql(query, conn)
-conn.close()
+import sqlite3
+import sys
 
-if df.empty:
-    print("⚠️ No listed IPO data found for scorecard.")
-    exit()
+import numpy as np
+import pandas as pd
 
-from datetime import datetime
+from ipo_core import DB_PATH, configure_stdout, json_safe_records, post_json
+from ipo_model import decide, is_sme_type, listed_dataset, outcome_breakdown, walk_forward_proba, wilson_interval
 
-def parse_ipo_date(d):
+configure_stdout()
+
+DASHBOARD_ROWS = 30
+
+
+def load_logged_calls(conn):
     try:
-        # Expected: "2-Apr" or "30-Mar" or "31-Jul 9:34"
-        clean_d = str(d).strip().split("\n")[0].strip()
-        clean_d = clean_d.split(" ")[0].strip()
-        curr_year = datetime.now().year
-        # Check if year is already provided
-        if "-" in clean_d and len(clean_d.split("-")) == 3:
-            return pd.to_datetime(clean_d) 
-        return pd.to_datetime(f"{clean_d}-{curr_year}", format="%d-%b-%Y")
-    except:
-        return pd.to_datetime("2000-01-01")
-
-df["sort_date"] = df["listing_date"].apply(parse_ipo_date)
-df = df.sort_values(by="sort_date", ascending=False)
+        return pd.read_sql("SELECT ig_id, ipo_name, predicted_probability AS logged_prob, "
+                           "decision_label AS logged_label, gmp_pct AS logged_gmp FROM prediction_log", conn)
+    except Exception:
+        return pd.DataFrame(columns=["ig_id", "ipo_name", "logged_prob", "logged_label", "logged_gmp"])
 
 
-# Preprocessing
-df["gmp_pct"] = (df["gmp"] / df["ipo_price"]) * 100
-df["log_subscription"] = np.log1p(df["subscription_x"])
-df["log_ipo_size"] = np.log1p(df["ipo_size_cr"])
+def build_scorecard(conn):
+    df = listed_dataset(conn)
+    if df.empty:
+        return df, {}
+    df["bt_prob"] = walk_forward_proba(df)
+    df["bt_label"] = np.where(decide(df["gmp_pct_model"], df["has_anchor"], df["bt_prob"], df["sub_model"], df["ipo_type"]) == 1,
+                              "INVEST", "SKIP")
 
-features = [
-    "gmp_pct", "subscription_x", "log_subscription", 
-    "ipo_size_cr", "log_ipo_size", "ipo_price", "has_anchor"
-]
+    logged = load_logged_calls(conn)
+    by_id = {int(r.ig_id): r for r in logged.itertuples() if pd.notna(r.ig_id)}
+    by_name = {r.ipo_name: r for r in logged.itertuples()}
+    src, prob, label, gmp = [], [], [], []
+    for r in df.itertuples():
+        hit = by_id.get(int(r.ig_id)) if pd.notna(r.ig_id) else None
+        hit = hit or by_name.get(r.ipo_name)
+        if hit is not None:
+            src.append("live"); prob.append(hit.logged_prob); label.append(hit.logged_label); gmp.append(hit.logged_gmp)
+        else:
+            src.append("backtest"); prob.append(r.bt_prob); label.append(r.bt_label); gmp.append(r.gmp_pct_model)
+    df["source"], df["predicted_probability"], df["decision_label"], df["gmp_pct"] = src, prob, label, gmp
+    df = df[df["predicted_probability"].notna()].copy()
 
-# Replace inf/-inf with NaN (e.g. gmp/0 = inf), then drop all bad rows
-df = df.replace([np.inf, -np.inf], np.nan)
-df = df.dropna(subset=features)
+    gain = df["actual_gain_pct"]
+    df["actual_outcome"] = np.select([gain > 0, gain < 0], ["GAIN", "LOSS"], "FLAT")
+    invest = df["decision_label"] == "INVEST"
+    df["was_correct"] = ((invest & (gain >= 0)) | (~invest & (gain < 0))).astype(int)
+    df["outcome_label"] = np.select(
+        [invest & (gain > 0), invest & (gain == 0), invest & (gain < 0),
+         ~invest & (gain < 0), ~invest & (gain > 10)],
+        ["Correct INVEST", "INVEST - no loss (flat)", "Wrong INVEST", "Correct SKIP (avoided loss)", "Missed gain"],
+        "SKIP (small gain)")
 
-X = df[features]
-if X.empty:
-    print("⚠️ After dropping NaNs, no data left.")
-    exit()
+    inv = df[invest]
+    ok = int((inv["actual_gain_pct"] >= 0).sum())
+    lo, hi = wilson_interval(ok, len(inv))
+    months = max((df["listing_day"].max() - df["listing_day"].min()).days / 30.4, 1)
+    sme = is_sme_type(df["ipo_type"])
+    allb, mb, sm = (outcome_breakdown(inv["actual_gain_pct"]), outcome_breakdown(gain[invest & ~sme]),
+                    outcome_breakdown(gain[invest & sme]))
+    summary = {
+        "invest_positive_rate": allb["positive_pct"],
+        "invest_flat_rate": allb["flat_pct"],
+        "mb_invest_calls": mb["picks"], "mb_no_loss_rate": mb["no_loss_pct"],
+        "mb_positive_rate": mb["positive_pct"], "mb_flat_rate": mb["flat_pct"], "mb_loss_rate": mb["loss_pct"],
+        "sme_invest_calls": sm["picks"], "sme_no_loss_rate": sm["no_loss_pct"],
+        "sme_positive_rate": sm["positive_pct"], "sme_flat_rate": sm["flat_pct"], "sme_loss_rate": sm["loss_pct"],
+        "invest_no_loss_rate": round(ok / len(inv) * 100, 1) if len(inv) else None,
+        "invest_no_loss_ci_low": round(lo * 100, 1) if lo is not None else None,
+        "invest_no_loss_ci_high": round(hi * 100, 1) if hi is not None else None,
+        "invest_worst_loss": round(float(inv["actual_gain_pct"].min()), 1) if len(inv) else None,
+        "invest_picks_per_month": round(len(inv) / months, 1),
+        "skip_avoided_losses": int(((~invest) & (gain < 0)).sum()),
+        "graded_ipos": int(len(df)),
+        "live_calls": int((df["source"] == "live").sum()),
+        "invest_calls": int(len(inv)),
+        "invest_win_rate": round(float((inv["actual_gain_pct"] > 0).mean() * 100), 1) if len(inv) else None,
+        "invest_loss_rate": round(float((inv["actual_gain_pct"] < 0).mean() * 100), 1) if len(inv) else None,
+        "invest_avg_gain": round(float(inv["actual_gain_pct"].mean()), 1) if len(inv) else None,
+        "all_ipos_avg_gain": round(float(gain.mean()), 1),
+        "missed_gains": int(((~invest) & (gain > 10)).sum()),
+    }
+    return df, summary
 
-X_scaled = scaler.transform(X)
 
-# Predict
-df["predicted_probability"] = model.predict(X_scaled).flatten()
-
-# Rules
-df["final_decision"] = 0 
-df.loc[(df["has_anchor"] == 1) & (df["gmp_pct"] >= GMP_AUTO_INVEST), "final_decision"] = 1
-df.loc[
-    (df["has_anchor"] == 1) &
-    (df["gmp_pct"] >= GMP_MIN) & 
-    (df["gmp_pct"] < GMP_AUTO_INVEST) & 
-    (df["predicted_probability"] >= PROB_THRESHOLD), 
-    "final_decision"
-] = 1
-
-df["decision_label"] = df["final_decision"].map({1: "INVEST", 0: "SKIP"})
-
-# Actual Gain
-df["actual_gain_pct"] = ((df["listing_price"] - df["ipo_price"]) / df["ipo_price"]) * 100
-df["actual_outcome"] = df["actual_gain_pct"].apply(lambda x: "GAIN" if x > 0 else ("FLAT" if x == 0 else "LOSS"))
-
-# Scorecard Correctness (INVEST is successful if capital is preserved or gained: >= 0)
-df["was_correct"] = (
-    (df["decision_label"] == "INVEST") & (df["actual_gain_pct"] >= 0)
-).astype(int)
-
-# Precision: Of the IPOs we said INVEST, how many actually gained or broke even (capital preserved)?
-invest_df = df[df["decision_label"] == "INVEST"]
-if len(invest_df) > 0:
-    accuracy = (invest_df["actual_gain_pct"] >= 0).sum() / len(invest_df) * 100
-else:
-    accuracy = 0.0
-
-print(f"📊 Evaluated {len(df)} past listed IPOs.")
-print(f"📈 Model said INVEST on {len(invest_df)} IPOs, {int((invest_df['actual_gain_pct'] >= 0).sum())} preserved capital or gained.")
-print(f"✅ INVEST Accuracy (Precision): {accuracy:.2f}%")
-
-# Limit to top 15 recent for the dashboard send over
-df_recent = df.head(15).copy()
-
-# Drop the non-serializable sort_date before sending
-if "sort_date" in df_recent.columns:
-    df_recent = df_recent.drop(columns=["sort_date"])
-
-payload = []
-for _, row in df_recent.iterrows():
-    p = row.to_dict()
-    # Add overall accuracy back to the row so frontend can read it
-    p["model_accuracy"] = accuracy
-    payload.append(p)
-
-# Import math for safe jsonify
-import math
-def _safe(v):
-    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+def main():
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        df, summary = build_scorecard(conn)
+    finally:
+        conn.close()
+    if df.empty:
+        print("⚠️ No listed IPOs to grade.")
         return 0
-    return v
+    for k, v in summary.items():
+        print(f"   {k:18s} {v}")
 
-safe_payload = [{k: _safe(v) for k, v in r.items()} for r in payload]
+    recent = df.sort_values("listing_day", ascending=False).head(DASHBOARD_ROWS).copy()
+    recent["listing_date"] = [d.strftime("%d-%b-%Y") for d in recent["listing_day"]]
+    cols = ["ipo_name", "ig_id", "ipo_type", "listing_date", "ipo_price", "listing_price", "gmp_pct",
+            "has_anchor", "predicted_probability", "decision_label", "actual_gain_pct", "actual_outcome",
+            "was_correct", "outcome_label", "source", "is_point_in_time"]
+    rows = recent[cols].to_dict(orient="records")
+    for r in rows:
+        r.update(summary)
+        r["model_accuracy"] = summary["invest_no_loss_rate"]  # headline: INVEST calls that did not lose money
+    return 0 if post_json("upload_scorecard", json_safe_records(rows)) else 1
 
-# Send to API
-print(f"📡 Sending Scorecard data to {SCORECARD_API_URL}...")
-try:
-    response = requests.post(SCORECARD_API_URL, json=safe_payload)
-    if response.status_code == 200:
-        print("✅ SUCCESS: Scorecard pushed to API.")
-    else:
-        print(f"❌ FAILED: API Error {response.status_code}")
-except Exception as e:
-    print(f"❌ CONNECTION ERROR: {e}")
+
+if __name__ == "__main__":
+    sys.exit(main())

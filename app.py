@@ -1,337 +1,357 @@
-from fastapi import FastAPI, Request, BackgroundTasks
-from fastapi.responses import HTMLResponse
-from fastapi.templating import Jinja2Templates
-import sqlite3
-import subprocess
-import pandas as pd
-import os
-import json
+"""IPO Predictor web service.
 
-app = FastAPI()
+Read endpoints are public. Every endpoint that writes data requires the pipeline's shared
+secret in the `X-Pipeline-Token` header (env PIPELINE_TOKEN); admin endpoints require
+`X-Admin-Pass` (env ADMIN_PASS). If a secret is not configured, the endpoints it guards
+are disabled rather than left open.
+
+Environment:
+  PIPELINE_TOKEN   shared secret for /upload_* , /record_sent_alert, /sent_alerts
+  ADMIN_PASS       admin secret for /admin/vip-keys (no default)
+  PAYWALL_ENABLED  "true" to redact model output for non-VIP visitors (default: false)
+  UPI_ID           shown on the paywall banner when the paywall is enabled
+  IPO_DB_PATH      SQLite path (default data/ipo_ml_withsme.db)
+"""
+import hashlib
+import hmac
+import os
+import secrets
+import sqlite3
+from contextlib import closing
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.templating import Jinja2Templates
+
+DB_PATH = os.getenv("IPO_DB_PATH", "data/ipo_ml_withsme.db")
+MAX_ROWS = 2000
+
+app = FastAPI(title="IPO Predictor", docs_url=None, redoc_url=None, openapi_url=None)
 templates = Jinja2Templates(directory="templates")
 
-# KEEP THIS: The API still needs a place to save what it receives
-# Ensure your API service has a volume mounted at /app/data
-DB_PATH = "data/ipo_ml_withsme.db" 
+# ---------------------------------------------------------------------------
+# Fixed schemas for the tables the pipeline publishes. Uploaded rows are reduced to
+# these columns and coerced to these types, so a request can't reshape the database.
+# ---------------------------------------------------------------------------
+REAL, INT, TEXT = "REAL", "INTEGER", "TEXT"
+SCHEMAS = {
+    "ipo_predictions": {
+        "ipo_name": TEXT, "ig_id": INT, "gmp": REAL, "gmp_pct": REAL, "max_gmp": REAL,
+        "subscription_x": REAL, "ipo_price": REAL, "ipo_size_cr": REAL, "lot_size": INT,
+        "has_anchor": INT, "ipo_type": TEXT, "ig_status": TEXT, "status": TEXT,
+        "open_date": TEXT, "close_date": TEXT, "listing_date": TEXT,
+        "open_dt": TEXT, "close_dt": TEXT, "listing_dt": TEXT,
+        "predicted_probability": REAL, "final_decision": INT, "decision_label": TEXT,
+        "decision_reason": TEXT, "predicted_at": TEXT, "model_version": TEXT,
+    },
+    "ipo_scorecard": {
+        "ipo_name": TEXT, "ig_id": INT, "ipo_type": TEXT, "listing_date": TEXT, "ipo_price": REAL,
+        "listing_price": REAL, "gmp_pct": REAL, "has_anchor": INT, "predicted_probability": REAL,
+        "decision_label": TEXT, "actual_gain_pct": REAL, "actual_outcome": TEXT, "was_correct": INT,
+        "outcome_label": TEXT, "source": TEXT, "is_point_in_time": INT, "model_accuracy": REAL,
+        "graded_ipos": INT, "live_calls": INT, "invest_calls": INT, "invest_win_rate": REAL,
+        "invest_loss_rate": REAL, "invest_avg_gain": REAL, "all_ipos_avg_gain": REAL, "missed_gains": INT,
+        "invest_no_loss_rate": REAL, "invest_no_loss_ci_low": REAL, "invest_no_loss_ci_high": REAL,
+        "invest_worst_loss": REAL, "invest_picks_per_month": REAL, "skip_avoided_losses": INT,
+        "invest_positive_rate": REAL, "invest_flat_rate": REAL,
+        "mb_invest_calls": INT, "mb_no_loss_rate": REAL, "mb_positive_rate": REAL, "mb_flat_rate": REAL,
+        "mb_loss_rate": REAL, "sme_invest_calls": INT, "sme_no_loss_rate": REAL, "sme_positive_rate": REAL,
+        "sme_flat_rate": REAL, "sme_loss_rate": REAL,
+    },
+    "market_meter": {
+        "score": INT, "mood_label": TEXT, "color": TEXT, "nifty_price": REAL,
+        "nifty_change_pct": REAL, "vix_value": REAL, "updated_at": TEXT,
+    },
+}
+HISTORY_COLUMNS = {"ipo_name": TEXT, "gmp": REAL, "gmp_pct": REAL, "subscription_x": REAL,
+                   "ipo_price": REAL, "scraped_at": TEXT}
 
-# Create the table if it doesn't exist (First run setup)
+
+def db():
+    conn = sqlite3.connect(DB_PATH, timeout=15)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _create_table(conn, table, schema):
+    cols = ", ".join(f'"{c}" {t}' for c, t in schema.items())
+    conn.execute(f"CREATE TABLE IF NOT EXISTS {table} ({cols})")
+
+
 def init_db():
-    if not os.path.exists(os.path.dirname(DB_PATH)):
-        os.makedirs(os.path.dirname(DB_PATH), exist_ok=True)
-    
-    conn = sqlite3.connect(DB_PATH)
-    # Basic table structure if empty
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS ipo_predictions (
-            ipo_name TEXT,
-            predicted_probability REAL,
-            gmp_pct REAL,
-            final_decision INTEGER,
-            decision_label TEXT,
-            predicted_at TEXT,
-            listing_date TEXT,
-            subscription_x REAL,
-            open_date TEXT,
-            close_date TEXT,
-            ipo_type TEXT,
-            status TEXT
-        )
-    """)
-    
-    # Auto-migration for existing databases
-    cursor = conn.cursor()
-    cols = [row[1] for row in cursor.execute("PRAGMA table_info(ipo_predictions)").fetchall()]
-    if "status" not in cols:
-        conn.execute("ALTER TABLE ipo_predictions ADD COLUMN status TEXT")
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    with closing(sqlite3.connect(DB_PATH)) as conn:
+        for table, schema in SCHEMAS.items():
+            existing = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+            if existing and existing != list(schema):
+                # These are caches fully re-published every pipeline run; rebuild on schema change.
+                conn.execute(f"DROP TABLE {table}")
+            _create_table(conn, table, schema)
+        conn.execute("""CREATE TABLE IF NOT EXISTS vip_keys (
+            key TEXT PRIMARY KEY, notes TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+        vip_cols = [r[1] for r in conn.execute("PRAGMA table_info(vip_keys)")]
+        if "expires_at" not in vip_cols:
+            conn.execute("ALTER TABLE vip_keys ADD COLUMN expires_at TEXT")
+        # Migrate any plaintext keys to hashes (the 'key' column now stores sha256:<hex>)
+        for (k,) in conn.execute("SELECT key FROM vip_keys WHERE key NOT LIKE 'sha256:%'").fetchall():
+            conn.execute("UPDATE OR IGNORE vip_keys SET key = ? WHERE key = ?", (hash_key(k), k))
+        conn.execute("""CREATE TABLE IF NOT EXISTS sent_alerts (
+            clean_name TEXT NOT NULL, close_date TEXT NOT NULL, ipo_name TEXT,
+            sent_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (clean_name, close_date))""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS ipo_gmp_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, ipo_name TEXT NOT NULL, gmp REAL, gmp_pct REAL,
+            subscription_x REAL, ipo_price REAL, scraped_at TEXT)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_gmp_history_ipo_name ON ipo_gmp_history(ipo_name)")
         conn.commit()
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS market_meter (
-            score INTEGER,
-            mood_label TEXT,
-            color TEXT,
-            nifty_price REAL,
-            nifty_change_pct REAL,
-            vix_value REAL,
-            updated_at TEXT
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS vip_keys (
-            key TEXT PRIMARY KEY,
-            notes TEXT,
-            created_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )
-    """)
-    # 👇 Persistent log of push alerts sent so container restarts do not cause duplicate notifications
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS sent_alerts (
-            clean_name TEXT NOT NULL,
-            close_date TEXT NOT NULL,
-            ipo_name TEXT,
-            sent_at TEXT DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (clean_name, close_date)
-        )
-    """)
-    # 👇 NEW: Append-only GMP history so the detail-modal chart can show how GMP
-    # moved over the life of each IPO.
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS ipo_gmp_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            ipo_name TEXT NOT NULL,
-            gmp REAL,
-            gmp_pct REAL,
-            subscription_x REAL,
-            ipo_price REAL,
-            scraped_at TEXT
-        )
-    """)
-    conn.execute("CREATE INDEX IF NOT EXISTS idx_gmp_history_ipo_name ON ipo_gmp_history(ipo_name)")
-    conn.commit()
-    conn.close()
+
+
+def hash_key(key):
+    return "sha256:" + hashlib.sha256(key.strip().encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Auth
+# ---------------------------------------------------------------------------
+
+def _check_secret(env_name, supplied):
+    expected = os.getenv(env_name, "")
+    if not expected:
+        raise HTTPException(503, f"{env_name} is not configured on the server")
+    if not supplied or not hmac.compare_digest(supplied.encode(), expected.encode()):
+        raise HTTPException(401, "Unauthorized")
+
+
+def require_pipeline(x_pipeline_token: str = Header(None)):
+    _check_secret("PIPELINE_TOKEN", x_pipeline_token)
+
+
+def require_admin(x_admin_pass: str = Header(None)):
+    _check_secret("ADMIN_PASS", x_admin_pass)
+
+
+def paywall_enabled():
+    return os.getenv("PAYWALL_ENABLED", "false").lower() in ("1", "true", "yes")
+
+
+def check_vip_key(key):
+    if not key or len(key) > 200:
+        return False
+    with closing(db()) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM vip_keys WHERE key = ? AND (expires_at IS NULL OR expires_at > datetime('now'))",
+            (hash_key(key),)).fetchone()
+    return row is not None
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    return response
+
 
 init_db()
 
-# Helper to verify key status
-def check_vip_key(key: str) -> bool:
-    if not key:
-        return False
-    conn = sqlite3.connect(DB_PATH)
-    cursor = conn.cursor()
-    cursor.execute("SELECT 1 FROM vip_keys WHERE key = ?", (key.strip(),))
-    row = cursor.fetchone()
-    conn.close()
-    return row is not None
+
+# ---------------------------------------------------------------------------
+# Upload helpers
+# ---------------------------------------------------------------------------
+
+def _coerce(value, typ):
+    if value is None or value == "":
+        return None
+    try:
+        if typ == REAL:
+            return float(value)
+        if typ == INT:
+            return int(float(value))
+        return str(value)[:500]
+    except (TypeError, ValueError):
+        return None
+
+
+def _clean_rows(data, schema):
+    if not isinstance(data, list) or len(data) > MAX_ROWS or not all(isinstance(r, dict) for r in data):
+        raise HTTPException(422, f"Expected a JSON array of at most {MAX_ROWS} objects")
+    return [tuple(_coerce(r.get(c), t) for c, t in schema.items()) for r in data]
+
+
+def _replace_table(table, rows):
+    schema = SCHEMAS[table]
+    cols = ", ".join(f'"{c}"' for c in schema)
+    with closing(db()) as conn:
+        with conn:  # one transaction: readers never see a half-written table
+            conn.execute(f"DELETE FROM {table}")
+            conn.executemany(f"INSERT INTO {table} ({cols}) VALUES ({', '.join('?' for _ in schema)})", rows)
+
+
+def _rows(sql, params=()):
+    with closing(db()) as conn:
+        return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+
+# ---------------------------------------------------------------------------
+# Public pages & read API
+# ---------------------------------------------------------------------------
 
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request):
-    upi_id = os.getenv("UPI_ID", "yourname@upi")
-    return templates.TemplateResponse("index.html", {"request": request, "upi_id": upi_id})
+    return templates.TemplateResponse("index.html", {
+        "request": request,
+        "upi_id": os.getenv("UPI_ID", ""),
+        "paywall_enabled": paywall_enabled(),
+    })
+
 
 @app.get("/today")
 def today_predictions(key: str = None):
-    if not os.path.exists(DB_PATH):
-        return {"error": "Database not initialized yet"}
-    
-    is_vip = True  # check_vip_key(key)  # Temporarily disabled to allow free public demo
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        # Get the latest predictions
-        df = pd.read_sql("SELECT * FROM ipo_predictions ORDER BY predicted_probability DESC", conn)
-        df = df.fillna("") # 👇 Clean NaN/None values for safe JSON serialization
-        
-        # 👇 NEW: If not a valid VIP, redact key ML signal columns for Freemium paywall
-        if not is_vip and not df.empty:
-            df["decision_label"] = "LOCKED"
-            df["predicted_probability"] = 0.0
-            df["final_decision"] = 0
-            
-        return df.to_dict(orient="records")
-    except Exception as e:
-        return {"error": str(e)}
-    finally:
-        conn.close()
+    rows = _rows("SELECT * FROM ipo_predictions ORDER BY predicted_probability DESC")
+    if paywall_enabled() and rows and not check_vip_key(key):
+        for r in rows:
+            r.update(decision_label="LOCKED", predicted_probability=None, final_decision=None, decision_reason=None)
+    return rows
 
-# 👇 NEW: Secure admin route to dynamically add GPay-purchased access keys
-@app.get("/add-vip-key")
-def add_vip_key(admin_pass: str, key: str, notes: str = ""):
-    required_pass = os.getenv("ADMIN_PASS", "GPayAdminPass123")
-    if admin_pass != required_pass:
-        return {"status": "error", "message": "Unauthorized: Incorrect admin_pass"}
-        
-    if not key or len(key.strip()) < 3:
-        return {"status": "error", "message": "Invalid key format"}
-        
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        conn.execute("INSERT OR REPLACE INTO vip_keys (key, notes) VALUES (?, ?)", (key.strip(), notes.strip()))
-        conn.commit()
-        return {"status": "success", "message": f"Access Key '{key}' successfully activated!"}
-    except Exception as e:
-        return {"status": "error", "message": f"Database error: {e}"}
-    finally:
-        conn.close()
 
 @app.get("/scorecard_data")
 def scorecard_data():
-    if not os.path.exists(DB_PATH):
-        return {"error": "Database not initialized yet"}
-    
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        # Get the latest scorecard
-        df = pd.read_sql("SELECT * FROM ipo_scorecard", conn)
-        return df.to_dict(orient="records")
-    except Exception as e:
-        return {"error": str(e)}
-    finally:
-        conn.close()
+    return _rows("SELECT * FROM ipo_scorecard")
+
 
 @app.get("/market_meter_data")
 def market_meter_data():
-    if not os.path.exists(DB_PATH):
-        return {"error": "Database not initialized yet"}
-    
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        df = pd.read_sql("SELECT * FROM market_meter", conn)
-        return df.to_dict(orient="records")
-    except Exception as e:
-        return {"error": str(e)}
-    finally:
-        conn.close()
+    return _rows("SELECT * FROM market_meter")
 
-# 👇 NEW: GMP time series for a single IPO, used to render the detail-modal chart.
+
 @app.get("/gmp_history")
 def gmp_history(ipo_name: str):
-    if not os.path.exists(DB_PATH):
-        return {"error": "Database not initialized yet"}
+    return _rows("SELECT gmp, gmp_pct, subscription_x, ipo_price, scraped_at FROM ipo_gmp_history "
+                 "WHERE ipo_name = ? ORDER BY scraped_at ASC", (ipo_name[:200],))
 
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        df = pd.read_sql(
-            "SELECT gmp, gmp_pct, subscription_x, ipo_price, scraped_at "
-            "FROM ipo_gmp_history WHERE ipo_name = ? ORDER BY scraped_at ASC",
-            conn, params=(ipo_name,)
-        )
-        df = df.fillna("")
-        return df.to_dict(orient="records")
-    except Exception as e:
-        return {"error": str(e)}
-    finally:
-        conn.close()
 
-# 🚀 NEW ENDPOINT: The Scraper sends data here!
-@app.post("/upload_predictions")
+@app.get("/status")
+def status():
+    """Data freshness, for the dashboard's staleness banner and uptime monitors."""
+    pred = _rows("SELECT MAX(predicted_at) AS t, COUNT(*) AS n, MAX(model_version) AS v FROM ipo_predictions")[0]
+    meter = _rows("SELECT MAX(updated_at) AS t FROM market_meter")[0]
+    return {"predictions_updated_at": pred["t"], "live_ipos": pred["n"], "model_version": pred["v"],
+            "market_meter_updated_at": meter["t"], "paywall_enabled": paywall_enabled()}
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Pipeline write API (token protected)
+# ---------------------------------------------------------------------------
+
+@app.post("/upload_predictions", dependencies=[Depends(require_pipeline)])
 async def upload_predictions(request: Request):
-    try:
-        data = await request.json() # Receive JSON data
-        
-        # Convert JSON back to DataFrame
-        df = pd.DataFrame(data)
-        
-        # Save to the API's local database
-        conn = sqlite3.connect(DB_PATH)
-        
-        if df.empty:
-            # Clear the predictions table so dashboard shows "No predictions" properly
-            cur = conn.cursor()
-            cur.execute("DELETE FROM ipo_predictions")
-            conn.commit()
-            conn.close()
-            return {"status": "success", "message": "Dashboard cleared (no active IPOs)"}
+    rows = _clean_rows(await request.json(), SCHEMAS["ipo_predictions"])
+    _replace_table("ipo_predictions", rows)
+    return {"status": "success", "rows_updated": len(rows)}
 
-        df.to_sql("ipo_predictions", conn, if_exists="replace", index=False)
-        conn.close()
-        
-        return {"status": "success", "rows_updated": len(df)}
-    
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
 
-@app.post("/upload_scorecard")
+@app.post("/upload_scorecard", dependencies=[Depends(require_pipeline)])
 async def upload_scorecard(request: Request):
-    try:
-        data = await request.json()
-        df = pd.DataFrame(data)
-        
-        if df.empty:
-            return {"message": "No data received"}
+    rows = _clean_rows(await request.json(), SCHEMAS["ipo_scorecard"])
+    if not rows:
+        raise HTTPException(422, "Empty scorecard")
+    _replace_table("ipo_scorecard", rows)
+    return {"status": "success", "rows_updated": len(rows)}
 
-        conn = sqlite3.connect(DB_PATH)
-        df.to_sql("ipo_scorecard", conn, if_exists="replace", index=False)
-        conn.close()
-        
-        return {"status": "success", "rows_updated": len(df)}
-    
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
 
-@app.post("/upload_market_meter")
+@app.post("/upload_market_meter", dependencies=[Depends(require_pipeline)])
 async def upload_market_meter(request: Request):
-    try:
-        data = await request.json()
-        df = pd.DataFrame(data)
-        
-        if df.empty:
-            return {"message": "No data received"}
+    rows = _clean_rows(await request.json(), SCHEMAS["market_meter"])
+    if not rows:
+        raise HTTPException(422, "Empty market meter")
+    _replace_table("market_meter", rows)
+    return {"status": "success", "rows_updated": len(rows)}
 
-        conn = sqlite3.connect(DB_PATH)
-        df.to_sql("market_meter", conn, if_exists="replace", index=False)
-        conn.close()
-        
-        return {"status": "success", "rows_updated": len(df)}
-    
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
 
-@app.post("/upload_gmp_history")
+@app.post("/upload_gmp_history", dependencies=[Depends(require_pipeline)])
 async def upload_gmp_history(request: Request):
-    try:
-        data = await request.json()
-        df = pd.DataFrame(data)
+    """Body: {"ipo_names": [...], "rows": [...]} - replaces the full history of those IPOs,
+    so the web copy self-heals. A bare list is still accepted and appended (legacy)."""
+    body = await request.json()
+    if isinstance(body, dict):
+        names = body.get("ipo_names") or []
+        if not isinstance(names, list) or len(names) > 500:
+            raise HTTPException(422, "ipo_names must be a list")
+        rows = _clean_rows(body.get("rows") or [], HISTORY_COLUMNS)
+    else:
+        names, rows = [], _clean_rows(body, HISTORY_COLUMNS)
+    cols = ", ".join(HISTORY_COLUMNS)
+    with closing(db()) as conn:
+        with conn:
+            if names:
+                conn.execute(f"DELETE FROM ipo_gmp_history WHERE ipo_name IN ({','.join('?' for _ in names)})",
+                             [str(n) for n in names])
+            conn.executemany(f"INSERT INTO ipo_gmp_history ({cols}) VALUES (?, ?, ?, ?, ?, ?)", rows)
+    return {"status": "success", "rows_added": len(rows)}
 
-        if df.empty:
-            return {"message": "No data received"}
 
-        # Append-only: unlike the other upload_* routes, history rows accumulate over
-        # time rather than replacing the table, so the chart keeps its past points.
-        conn = sqlite3.connect(DB_PATH)
-        df.to_sql("ipo_gmp_history", conn, if_exists="append", index=False)
-        conn.close()
-
-        return {"status": "success", "rows_added": len(df)}
-
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
-
-# 👇 Sent alerts API endpoints to synchronize and persist push notification history
-@app.get("/sent_alerts")
+@app.get("/sent_alerts", dependencies=[Depends(require_pipeline)])
 def get_sent_alerts():
-    if not os.path.exists(DB_PATH):
-        return []
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT clean_name, close_date, ipo_name, sent_at FROM sent_alerts")
-        rows = [
-            {"clean_name": r[0], "close_date": r[1], "ipo_name": r[2], "sent_at": r[3]}
-            for r in cur.fetchall()
-        ]
-        return rows
-    except Exception as e:
-        return []
-    finally:
-        conn.close()
+    return _rows("SELECT clean_name, close_date, ipo_name, sent_at FROM sent_alerts")
 
-@app.post("/record_sent_alert")
+
+@app.post("/record_sent_alert", dependencies=[Depends(require_pipeline)])
 async def record_sent_alert(request: Request):
-    try:
-        data = await request.json()
-        clean_name = data.get("clean_name")
-        close_date = data.get("close_date")
-        ipo_name = data.get("ipo_name", clean_name)
-        if not clean_name or not close_date:
-            return {"status": "error", "message": "Missing clean_name or close_date"}
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute(
-            "INSERT OR REPLACE INTO sent_alerts (clean_name, close_date, ipo_name, sent_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
-            (clean_name, close_date, ipo_name)
-        )
-        conn.commit()
-        conn.close()
-        return {"status": "success"}
-    except Exception as e:
-        return {"status": "error", "message": str(e)}
+    data = await request.json()
+    if not isinstance(data, dict) or not data.get("clean_name") or not data.get("close_date"):
+        raise HTTPException(422, "Missing clean_name or close_date")
+    with closing(db()) as conn:
+        with conn:
+            conn.execute("INSERT OR REPLACE INTO sent_alerts (clean_name, close_date, ipo_name, sent_at) "
+                         "VALUES (?, ?, ?, CURRENT_TIMESTAMP)",
+                         (str(data["clean_name"])[:200], str(data["close_date"])[:20],
+                          str(data.get("ipo_name") or data["clean_name"])[:300]))
+    return {"status": "success"}
 
-@app.post("/refresh-pipeline")
-async def refresh_pipeline(background_tasks: BackgroundTasks):
-    def run_p():
+
+# ---------------------------------------------------------------------------
+# Admin API (X-Admin-Pass header)
+# ---------------------------------------------------------------------------
+
+@app.post("/admin/vip-keys", dependencies=[Depends(require_admin)])
+async def create_vip_key(request: Request):
+    """Body (all optional): {"key": "...", "notes": "...", "days": 30}. Returns the key once;
+    only its hash is stored, so it cannot be recovered later."""
+    data = await request.json() if (await request.body()) else {}
+    key = (data.get("key") or f"VIP-{secrets.token_urlsafe(9)}").strip()
+    if len(key) < 8:
+        raise HTTPException(422, "Key must be at least 8 characters")
+    days = data.get("days")
+    expires = None
+    if days is not None:
         try:
-            print("⏳ Manual Refresh Triggered via API...")
-            subprocess.run(["python", "run_pipeline.py"], check=True)
-            print("✅ Manual Refresh Complete.")
-        except Exception as e:
-            print(f"❌ Manual Refresh Failed: {e}")
+            expires = f"+{int(days)} days"
+        except (TypeError, ValueError):
+            raise HTTPException(422, "days must be an integer")
+    with closing(db()) as conn:
+        with conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO vip_keys (key, notes, expires_at) "
+                "VALUES (?, ?, CASE WHEN ? IS NULL THEN NULL ELSE datetime('now', ?) END)",
+                (hash_key(key), str(data.get("notes") or "")[:300], expires, expires))
+    return {"status": "success", "key": key, "expires": f"in {days} days" if expires else "never"}
 
-    background_tasks.add_task(run_p)
-    return {"status": "success", "message": "Pipeline started in background"}
+
+@app.delete("/admin/vip-keys", dependencies=[Depends(require_admin)])
+async def revoke_vip_key(request: Request):
+    data = await request.json()
+    with closing(db()) as conn:
+        with conn:
+            n = conn.execute("DELETE FROM vip_keys WHERE key = ?", (hash_key(str(data.get("key", ""))),)).rowcount
+    return {"status": "success", "revoked": n}
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request: Request, exc: HTTPException):
+    return JSONResponse({"status": "error", "error": exc.detail}, status_code=exc.status_code)

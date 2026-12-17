@@ -1,10 +1,11 @@
 venv/
+.venv/
 .env
 __pycache__/
 *.pyc
+.pytest_cache/
 scratch/
 data/*
 !data/ipo_ml_withsme.db
 !data/ipo_ml.db
 !data/sent_alerts.txt
-

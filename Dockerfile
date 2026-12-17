@@ -1,24 +1,18 @@
-# Start with a lightweight Python Linux system
-FROM python:3.9-slim
+# Web service only. The scraping / prediction pipeline runs in GitHub Actions,
+# so this image needs neither Chrome nor any ML libraries.
+FROM python:3.11-slim
 
-# 1. FORCE INSTALL CHROME & DRIVER (The part Railway kept messing up)
-RUN apt-get update && apt-get install -y \
-    chromium \
-    chromium-driver \
-    && rm -rf /var/lib/apt/lists/*
-
-# 2. Tell Python exactly where Chrome is hiding
-ENV CHROME_BIN=/usr/bin/chromium
-ENV CHROMEDRIVER_PATH=/usr/bin/chromedriver
-
-# 3. Set up the project folder
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 WORKDIR /app
-COPY . .
 
-# 4. Install requirements for BOTH services (So this one file works for everything)
-RUN pip install -r requirements-scraper.txt
-RUN pip install -r requirements-web.txt
+COPY requirements-web.txt .
+RUN pip install --no-cache-dir -r requirements-web.txt
 
-# 5. Start the web service using the dynamic PORT assigned by Railway
-CMD uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080}
+COPY app.py .
+COPY templates/ templates/
+# Seed database (shadowed if a Railway volume is mounted at /app/data, which is recommended
+# so VIP keys and sent-alert history survive redeploys)
+COPY data/ipo_ml_withsme.db data/ipo_ml_withsme.db
 
+# Railway injects PORT
+CMD ["sh", "-c", "uvicorn app:app --host 0.0.0.0 --port ${PORT:-8080} --proxy-headers"]
